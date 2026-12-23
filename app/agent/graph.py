@@ -1,5 +1,6 @@
 from langgraph.graph import StateGraph, END
 from app.agent.state import AgentState
+from app.core.config import settings
 from app.agent.nodes import (
     node_generate_sql,
     node_execute_sql,
@@ -8,29 +9,41 @@ from app.agent.nodes import (
 )
 
 
-def _should_reflect_or_end(state: AgentState) -> str:
-    """After execute: always reflect unless max attempts reached."""
-    if state.get("attempt", 0) >= state.get("max_attempts", 3):
+def _after_execute(state: AgentState) -> str:
+    """
+    After execute:
+    - Failed and out of attempts → done (nothing left to try)
+    - Failed → reflect (debug the error)
+    - Returned rows and REFLECT_ON_SUCCESS is off → done, unreviewed
+    - Otherwise → reflect. On the last attempt a successful query is still
+      reviewed, but only to set `verified`; no further revision runs.
+      Empty results are always reviewed: they're the usual sign of a wrong filter.
+    """
+    if state.get("error"):
+        return "done" if state["attempt"] >= state["max_attempts"] else "reflect"
+    if not settings.REFLECT_ON_SUCCESS and state.get("result_rows"):
         return "done"
-    # always go to reflect — even on success, for one review pass
     return "reflect"
 
 
 def _after_reflect(state: AgentState) -> str:
     """
     After reflect:
-    - Query verified correct (no revision needed) → done
-    - Query needs fixing → regenerate (if attempts remain)
-    - Max attempts hit → end
+    - Reviewer approved → done
+    - Out of attempts → done (last executed SQL + results are kept)
+    - Reviewer supplied corrected SQL → execute it directly
+    - Otherwise → regenerate from the reflection
     """
-    if state.get("attempt", 0) >= state.get("max_attempts", 3):
-        return "end"
-    if not state.get("needs_revision", False):
+    if state.get("verified"):
         return "done"
+    if state["attempt"] >= state["max_attempts"]:
+        return "done"
+    if state.get("revised"):
+        return "execute"
     return "generate"
 
 
-def build_graph() -> StateGraph:
+def build_graph():
     graph = StateGraph(AgentState)
 
     graph.add_node("generate_sql", node_generate_sql)
@@ -39,30 +52,18 @@ def build_graph() -> StateGraph:
     graph.add_node("done",         node_done)
 
     graph.set_entry_point("generate_sql")
-
     graph.add_edge("generate_sql", "execute_sql")
 
-    # After execute: reflect or end (no more direct-to-done)
     graph.add_conditional_edges(
         "execute_sql",
-        _should_reflect_or_end,
-        {
-            "reflect": "reflect",
-            "done":    "done",
-        },
+        _after_execute,
+        {"reflect": "reflect", "done": "done"},
     )
-
-    # After reflect: done / regenerate / end
     graph.add_conditional_edges(
         "reflect",
         _after_reflect,
-        {
-            "done":     "done",
-            "generate": "generate_sql",
-            "end":      END,
-        },
+        {"done": "done", "execute": "execute_sql", "generate": "generate_sql"},
     )
-
     graph.add_edge("done", END)
 
     return graph.compile()

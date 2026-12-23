@@ -1,23 +1,12 @@
 import sqlite3
-from typing import Optional
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-_conn: Optional[sqlite3.Connection] = None
 
-
-def get_connection() -> sqlite3.Connection:
-    global _conn
-    if _conn is None:
-        _conn = _init_db()
-    return _conn
-
-
-def _init_db() -> sqlite3.Connection:
-    logger.info("Initialising in-memory SQLite database...")
-    conn = sqlite3.connect(":memory:", check_same_thread=False)
-    conn.row_factory = sqlite3.Row
+def seed_demo_db(conn: sqlite3.Connection) -> None:
+    """Create and populate the demo schema on the given connection."""
+    logger.info("Seeding demo database...")
     cursor = conn.cursor()
 
     cursor.executescript("""
@@ -154,12 +143,12 @@ def _init_db() -> sqlite3.Connection:
     )
 
     conn.commit()
-    logger.info("Database seeded successfully.")
-    return conn
+    logger.info("Demo database seeded successfully.")
 
 
-def get_schema_info() -> str:
-    return """DATABASE SCHEMA
+# Hand-written schema description for the demo DB. The extra notes about
+# NULLs, allowed values and revenue noticeably improve LLM accuracy.
+DEMO_SCHEMA_INFO = """DATABASE SCHEMA
 ===============
 
 TABLE: customers
@@ -188,10 +177,15 @@ RELATIONSHIPS
   orders.customer_id  →  customers.id
   orders.product_id   →  products.id
 
+BUSINESS DEFINITIONS (apply unless the question explicitly says otherwise)
+  - Revenue / sales / spend = SUM(products.price * orders.quantity)
+    over COMPLETED orders only (orders.status = 'completed')
+  - "Quantity sold" counts COMPLETED orders only
+  - "Placed an order" / "number of orders" counts orders of ANY status
+  - Round money to 2 decimals: ROUND(..., 2)
+
 IMPORTANT NOTES
-  - Revenue = products.price * orders.quantity  (no price column in orders)
-  - Total spend per customer: SUM(products.price * orders.quantity)
-  - Filter completed orders with: WHERE orders.status = 'completed'
+  - There is no price column in orders — join products for price
   - Some orders have NULL order_date — use IS NOT NULL to exclude them
   - Some customers have NO orders (ids 9, 10)
   - Some products have NEVER been ordered (ids 11, 12)

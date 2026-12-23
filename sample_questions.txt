@@ -103,3 +103,59 @@ DATA EDGE CASE / SCENARIO QUERIES
 38. Simulate stock = 0 products and detect out-of-stock but ordered items.
 39. Add duplicate orders and identify duplicates using window functions.
 40. Detect customers who stopped ordering after a certain date (churn logic).
+
+
+VERIFIED HARD QUESTIONS
+(Answers are checked: these are questions 17-52 of evals/golden_demo.json.
+ Each one targets a common mistake, e.g. counting cancelled orders as revenue.)
+
+BUSINESS RULES (revenue = completed orders only; "placed an order" = any status)
+
+1. What is the total revenue?  [easy]
+2. Which low-stock products (fewer than 50 units in stock) have had completed sales?  [medium]
+3. What is the largest single completed order value for each customer?  [medium]
+4. How much revenue was lost to cancelled orders in each category? Use price times quantity of the cancelled orders.  [medium]
+5. Which customers are tied for the most orders placed?  [hard]
+6. What percentage of total revenue does each product category contribute? Give a percentage from 0 to 100, rounded to 2 decimals.  [hard]
+7. Which customers have a total spend above the average total spend per customer? Only count customers with completed orders.  [hard]
+8. Which products have never been ordered by a customer from New York?  [hard]
+9. Which customers spent more on Furniture than on Electronics?  [extra]
+
+NULLS, EMPTY RESULTS AND OUTER JOINS
+
+10. How many orders have no order date?  [easy]
+11. How many orders has each customer placed? Include customers with no orders as 0.  [medium]
+12. Count the orders in each month, ignoring orders without a date. Show the month as YYYY-MM.  [medium]
+13. Which customers have placed an order with a missing order date?  [medium]
+14. Show the total revenue for every city, including cities with no revenue as 0.  [extra]
+15. For every customer, how many different products have they bought in completed orders? Show 0 for customers with none.  [extra]
+16. Which customers placed orders in January 2024 but none in March 2024?  [extra]
+
+DATES AND SET LOGIC
+
+17. Which customers placed orders in both February 2024 and March 2024?  [hard]
+18. Which customers ordered in March 2024 but not in April 2024?  [hard]
+19. Which customers placed their first order in March 2024? Ignore orders without a date.  [hard]
+20. For each date with completed orders, show the date and the cumulative revenue up to and including that date. Ignore orders without a date.  [extra]
+21. For each month (YYYY-MM), show the revenue and the change in revenue from the previous month (this month minus the previous month). Leave the change empty for the first month.  [extra]
+
+WINDOW FUNCTIONS, RANKING AND TIES
+
+22. For each product category, which product generated the most revenue?  [hard]
+23. Rank customers by total revenue using dense ranking, where 1 is the highest.  [hard]
+24. What is the second most expensive product in each category?  [hard]
+
+EVERYTHING ELSE
+
+25. List the products priced between $50 and $500, inclusive.  [easy]
+26. What is the average quantity per order for each order status?  [easy]
+27. Which cities have more than one customer?  [easy]
+28. Which products have pending orders, and what is the total pending quantity of each?  [medium]
+29. List the top 5 products by stock value (price times units in stock), highest first.  [medium]
+30. How many distinct customers have completed orders in each product category?  [medium]
+31. How many products are in each category, and what is their average price?  [medium]
+32. Find customers who placed more than one order on the same day. Show the customer name and the date.  [medium]
+33. Which customers have placed at least one order and had every one of their orders completed?  [hard]
+34. What percentage of each customer's orders were cancelled? Include every customer who placed an order (0 if none were cancelled) and give a percentage from 0 to 100.  [hard]
+35. List the ids of orders whose quantity is above the average quantity ordered for that same product. Consider orders of any status.  [hard]
+36. Which pairs of customers live in the same city? List each pair once, with the alphabetically first name first.  [hard]

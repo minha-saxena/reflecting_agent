@@ -18,7 +18,9 @@ signal.signal(signal.SIGTERM, shutdown)
 
 
 def main():
-    print(" Starting SQL Reflection Agent\n")
+    # Hot reload is for local development only: `python run.py --dev`
+    dev = "--dev" in sys.argv[1:]
+    print(f" Starting SQL Reflection Agent{' (dev mode)' if dev else ''}\n")
     print("   API  →  http://localhost:8000")
     print("   UI   →  http://localhost:8501")
     print("   Docs →  http://localhost:8000/docs")
@@ -28,10 +30,10 @@ def main():
     project_root = os.path.dirname(os.path.abspath(__file__))
     env = {**os.environ, "PYTHONPATH": project_root}
 
-    api = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "app"],
-        env=env,
-    )
+    api_cmd = [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    if dev:
+        api_cmd += ["--reload", "--reload-dir", "app"]
+    api = subprocess.Popen(api_cmd, env=env)
     processes.append(api)
 
     streamlit = subprocess.Popen(

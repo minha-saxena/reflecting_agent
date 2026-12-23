@@ -1,273 +1,361 @@
 import re
 import time
-from langchain_ollama import ChatOllama
 from langchain_core.messages import SystemMessage, HumanMessage
+from app.agent.examples import format_examples, select_examples, static_examples
 from app.agent.state import AgentState
 from app.agent.tools import execute_sql
 from app.core.config import settings
+from app.db.database import dialect, get_schema_info
+from app.llm import get_chat_model, get_warmup_model
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
 
-#  LLM with retry 
-
-def _get_llm():
-    return ChatOllama(
-        model=settings.OLLAMA_MODEL,
-        base_url=settings.OLLAMA_BASE_URL,
-        temperature=0.2,
-    )
+class LLMUnavailableError(RuntimeError):
+    """Raised when the LLM cannot be reached after all retries."""
 
 
-def _invoke_llm_with_retry(messages: list) -> str:
+#  LLM with retry
+
+def _invoke_llm_with_retry(messages: list, timing: dict | None = None) -> str:
     """
-    Invoke the LLM with retry logic.
-    Retries up to OLLAMA_MAX_RETRIES times with OLLAMA_RETRY_DELAY seconds apart.
-    Raises RuntimeError if all retries are exhausted.
+    Invoke the LLM, retrying with exponential backoff. The response is streamed
+    so time-to-first-token can be measured; if `timing` is given it receives
+    ttft_s / llm_s (from the first attempt, so retries count) and token counts.
+    Raises LLMUnavailableError if all retries are exhausted.
     """
     last_error = None
+    start = time.perf_counter()
 
-    for attempt in range(1, settings.OLLAMA_MAX_RETRIES + 1):
+    for attempt in range(1, settings.LLM_MAX_RETRIES + 1):
         try:
-            llm = _get_llm()
-            response = llm.invoke(messages)
+            parts, ttft, usage = [], None, None
+            for chunk in get_chat_model().stream(messages):
+                if ttft is None and chunk.content:
+                    ttft = time.perf_counter() - start
+                parts.append(chunk.content)
+                if chunk.usage_metadata:
+                    usage = chunk.usage_metadata
             if attempt > 1:
-                logger.info("Ollama responded successfully on attempt %d.", attempt)
-            return response.content
+                logger.info("LLM responded successfully on attempt %d.", attempt)
+            if timing is not None:
+                timing["llm_s"] = round(time.perf_counter() - start, 3)
+                timing["ttft_s"] = round(ttft, 3) if ttft is not None else timing["llm_s"]
+                if usage:
+                    timing["prompt_tokens"] = usage.get("input_tokens")
+                    timing["output_tokens"] = usage.get("output_tokens")
+            return "".join(parts)
 
         except Exception as e:
             last_error = e
             logger.warning(
-                "Ollama unreachable — attempt %d/%d. Error: %s",
-                attempt, settings.OLLAMA_MAX_RETRIES, str(e),
+                "LLM call failed (%s) — attempt %d/%d. Error: %s",
+                settings.LLM_PROVIDER, attempt, settings.LLM_MAX_RETRIES, e,
             )
-            if attempt < settings.OLLAMA_MAX_RETRIES:
-                time.sleep(settings.OLLAMA_RETRY_DELAY)
+            if attempt < settings.LLM_MAX_RETRIES:
+                time.sleep(settings.LLM_RETRY_DELAY * 2 ** (attempt - 1))
 
     logger.error(
-        "Ollama failed after %d attempt(s). Is Ollama running at %s? "
-        "Start it with: OLLAMA_ORIGINS='*' ollama serve",
-        settings.OLLAMA_MAX_RETRIES,
-        settings.OLLAMA_BASE_URL,
+        "LLM (%s) failed after %d attempt(s). Last error: %s",
+        settings.LLM_PROVIDER, settings.LLM_MAX_RETRIES, last_error,
     )
-    raise RuntimeError(
-        f"Ollama is not responding at {settings.OLLAMA_BASE_URL} "
-        f"after {settings.OLLAMA_MAX_RETRIES} attempts. "
-        f"Last error: {last_error}"
-    )
+    raise LLMUnavailableError("The language model is currently unavailable.") from last_error
+
+
+def _warm_up_request() -> tuple[list, dict]:
+    """
+    A call that loads the model and makes the server cache the shared system
+    prompt. The server only needs to process the prompt, so one output token
+    is enough.
+    """
+    messages = [_system_message({"schema_info": get_schema_info()}), HumanMessage(content="Reply with OK.")]
+    kwargs = {"options": {"num_predict": 1}} if settings.LLM_PROVIDER == "ollama" else {"max_tokens": 1}
+    return messages, kwargs
+
+
+def warm_up_llm() -> float | None:
+    """Warm up before the first question. Returns the seconds it took, or None on failure."""
+    start = time.perf_counter()
+    messages, kwargs = _warm_up_request()
+    try:
+        get_warmup_model().invoke(messages, **kwargs)
+    except Exception as e:
+        logger.warning("LLM warm-up failed: %s", e)
+        return None
+    elapsed = time.perf_counter() - start
+    logger.info("LLM warm-up done in %.1fs.", elapsed)
+    return elapsed
+
+
+async def awarm_up_llm() -> float | None:
+    """Async warm_up_llm: cancelling it aborts the request, so shutdown never waits on a cold start."""
+    start = time.perf_counter()
+    messages, kwargs = _warm_up_request()
+    try:
+        await get_warmup_model().ainvoke(messages, **kwargs)
+    except Exception as e:
+        logger.warning("LLM warm-up failed: %s", e)
+        return None
+    elapsed = time.perf_counter() - start
+    logger.info("LLM warm-up done in %.1fs.", elapsed)
+    return elapsed
 
 
 #  Helpers ─
 
 def _extract_sql(text: str) -> str:
-    """Pull SQL out of markdown code blocks or raw text."""
+    """Pull SQL out of markdown code blocks, or accept raw text that is SQL."""
     m = re.search(r"```sql\s*(.*?)```", text, re.DOTALL | re.IGNORECASE)
     if m:
         return m.group(1).strip()
     m = re.search(r"```\s*(.*?)```", text, re.DOTALL)
     if m:
         return m.group(1).strip()
-    return text.strip()
+    stripped = text.strip()
+    # Never hand prose to the executor
+    if re.match(r"^\(?\s*(SELECT|WITH)\b", stripped, re.IGNORECASE):
+        return stripped
+    return ""
 
 
-def _log(state: AgentState, step: str, title: str, **kwargs) -> list:
-    log = list(state.get("step_log", []))
-    log.append({
-        "step": step,
-        "title": title,
-        "attempt": state.get("attempt", 0),
-        **kwargs,
-    })
-    return log
+def _normalize_sql(sql: str | None) -> str:
+    return re.sub(r"\s+", " ", (sql or "").strip().rstrip(";")).lower()
 
 
-#  Node 1: Generate SQL 
+_APPROVAL_RE = re.compile(r"^\W*(the\s+)?query\s+is\s+correct\b", re.IGNORECASE)
 
-def node_generate_sql(state: AgentState) -> AgentState:
-    attempt = state.get("attempt", 0)
-    last_error = state.get("error")
-    reflection = state.get("reflection")
 
-    logger.info("Node: generate_sql | attempt=%d | question=%s", attempt, state["question"])
-
-    system_prompt = f"""You are a SQLite SQL expert.
-Given the database schema and a user question, write a correct SQLite SQL query.
-Return ONLY the SQL inside a ```sql``` block. No explanation, no prose.
+def _system_message(state: AgentState) -> SystemMessage:
+    """
+    One system prompt holds everything that is the same for every call and
+    every question: role, schema, examples and the instructions for all three
+    tasks. Generate and reflect calls alternate, and model servers reuse the
+    prompt prefix shared with recent requests (Ollama's KV cache, OpenAI/Azure
+    prompt caching), so a single shared prefix means each call only processes
+    its short task message. Keep anything that varies out of here.
+    """
+    db = dialect()
+    text = f"""You are a {db} SQL expert working on the database below.
+Queries must be read-only {db}, use ONLY the tables and columns in this schema,
+and follow the business definitions in the schema notes exactly.
 
 Schema:
 {state['schema_info']}"""
 
-    if reflection:
-        system_prompt += f"""
+    examples = static_examples()
+    if examples:
+        text += f"""
 
-Previous attempt failed or was flagged for revision.
+Verified examples for this database (follow their conventions):
+
+{format_examples(examples)}"""
+
+    return SystemMessage(content=text + f"""
+
+Each user message starts with one of these tasks. Do only that task.
+
+TASK: GENERATE
+Write a correct, read-only query that answers the question.
+Return ONLY the SQL inside a ```sql``` block. No explanation, no prose.
+If the question asks to modify data, still return only a SELECT query.
+
+TASK: REVIEW
+Act as an extremely strict senior SQL reviewer of the given question, SQL and results.
+Assume the query is wrong unless you can prove it satisfies every requirement.
+You must verify:
+1. Every filter mentioned in the question is present
+2. The correct aggregation is used (SUM vs COUNT vs AVG)
+3. Grouping and ordering are correct
+4. Ranking/limits are applied correctly
+5. Date conditions are correct
+6. The query is not missing joins or HAVING clauses
+7. The SQL matches the meaning of the question, not just part of it
+8. The business definitions in the schema notes are applied (e.g. which statuses count)
+9. The result shape makes sense ('top 3' returns at most 3 rows; empty results are suspicious)
+If ANY requirement is missing, even slightly, the query is incorrect.
+If the query is correct, return exactly:
+REFLECTION: Query is correct
+Otherwise return EXACTLY in this format:
+REFLECTION: <one short sentence explaining what is wrong>
+SQL:
+```sql
+<correct SQL>
+```
+
+TASK: DEBUG
+The given SQL raised an error. Explain briefly why it failed and provide corrected, read-only SQL.
+Return exactly:
+REFLECTION: ...
+SQL: ```sql ... ```""")
+
+
+def _step(state: AgentState, step: str, title: str, **kwargs) -> list[dict]:
+    """A single-item list — step_log uses an append reducer."""
+    return [{"step": step, "title": title, "attempt": state.get("attempt", 0), **kwargs}]
+
+
+#  Node 1: Generate SQL
+
+def node_generate_sql(state: AgentState) -> dict:
+    attempt = state.get("attempt", 0)
+    last_error = state.get("error")
+    reflection = state.get("reflection")
+
+    logger.info("Node: generate_sql | attempt=%d", attempt)
+
+    parts = ["TASK: GENERATE"]
+    # Few-shot examples are in the cached system prompt when the set is small;
+    # otherwise retrieve the ones closest to this question
+    examples = [] if static_examples() else select_examples(state["question"])
+    if examples:
+        parts.append(f"Verified examples similar to this question (follow their conventions):\n\n{format_examples(examples)}")
+
+    if reflection:
+        parts.append(f"""Previous attempt failed or was flagged for revision.
+Previous SQL: {state.get('sql') or '(none)'}
 Error: {last_error or 'No execution error — query was logically incorrect.'}
 Reflection: {reflection}
 
-Using ONLY the tables and columns in the schema above, fix the query based on the reflection."""
+Using ONLY the tables and columns in the schema, fix the query based on the reflection.""")
 
+    parts.append(f"Question: {state['question']}")
     messages = [
-        SystemMessage(content=system_prompt),
-        HumanMessage(content=state["question"]),
+        _system_message(state),
+        HumanMessage(content="\n\n".join(parts)),
     ]
 
-    content = _invoke_llm_with_retry(messages)
-    sql = _extract_sql(content)
+    timing = {}
+    sql = _extract_sql(_invoke_llm_with_retry(messages, timing))
 
-    reasoning = (
-        f'Translating: "{state["question"]}"'
-        if attempt == 0
-        else f"Revised SQL after reflection on: {last_error or 'logical review'}"
-    )
+    if reflection:
+        reasoning = f"Regenerated SQL after reflection on: {last_error or 'logical review'}"
+    else:
+        reasoning = f'Translating: "{state["question"]}"'
+        if examples:
+            reasoning += f" using {len(examples)} similar verified example(s)"
+        elif static_examples():
+            reasoning += f" using {len(static_examples())} verified example(s)"
 
-    logger.info("Generated SQL: %s", sql.replace("\n", " ").strip())
+    logger.info("Generated SQL: %s", sql.replace("\n", " "))
 
     return {
-        **state,
         "sql": sql,
-        "error": None,
-        "step_log": _log(state, "generate", "Generated SQL", reasoning=reasoning, sql=sql),
+        "step_log": _step(state, "generate", "Generated SQL", reasoning=reasoning, sql=sql, **timing),
     }
 
 
 #  Node 2: Execute SQL ─
 
-def node_execute_sql(state: AgentState) -> AgentState:
-    logger.info("Node: execute_sql | attempt=%d", state.get("attempt", 0))
+def node_execute_sql(state: AgentState) -> dict:
+    attempt = state.get("attempt", 0) + 1
+    logger.info("Node: execute_sql | attempt=%d", attempt)
 
-    result = execute_sql(state["sql"])
+    result = execute_sql(state.get("sql") or "")
+    logged = {**state, "attempt": attempt}
 
     if result["error"]:
-        logger.warning("Execution failed: %s", result["error"])
         return {
-            **state,
+            "attempt": attempt,
             "result_columns": [],
             "result_rows": [],
+            "truncated": False,
             "error": result["error"],
             "success": False,
-            "needs_revision": True,
-            "step_log": _log(
-                state, "error", "Execution failed",
-                sql=state["sql"],
-                error=result["error"],
+            "verified": False,
+            "reviewed": False,
+            "step_log": _step(
+                logged, "error", "Execution failed",
+                sql=state.get("sql"), error=result["error"],
             ),
         }
 
-    logger.info("Execution succeeded — %d row(s) returned.", len(result["rows"]))
+    n = len(result["rows"])
+    title = f"Executed — {n} row(s) returned" + (" (truncated)" if result["truncated"] else "")
     return {
-        **state,
+        "attempt": attempt,
         "result_columns": result["columns"],
         "result_rows": result["rows"],
+        "truncated": result["truncated"],
         "error": None,
         "success": True,
-        "needs_revision": True,
-        "step_log": _log(
-            state, "execute",
-            f"Executed — {len(result['rows'])} row(s) returned",
-            sql=state["sql"],
-        ),
+        "verified": False,
+        "reviewed": False,
+        "step_log": _step(logged, "execute", title, sql=state.get("sql")),
     }
 
 
 #  Node 3: Reflect ─
 
-def node_reflect(state: AgentState) -> AgentState:
-    logger.info(
-        "Node: reflect | attempt=%d | has_error=%s",
-        state.get("attempt", 0),
-        bool(state.get("error")),
-    )
+def node_reflect(state: AgentState) -> dict:
+    attempt = state.get("attempt", 0)
+    has_error = bool(state.get("error"))
+    budget_left = attempt < state.get("max_attempts", settings.MAX_ATTEMPTS)
+    logger.info("Node: reflect | attempt=%d | has_error=%s", attempt, has_error)
 
-    if state.get("error"):
-        prompt = (
-            "You are a SQL debugging assistant.\n\n"
-            f"Schema:\n{state['schema_info']}\n\n"
-            f"Question:\n{state['question']}\n\n"
-            f"SQL:\n{state['sql']}\n\n"
-            f"Error:\n{state['error']}\n\n"
-            "Using ONLY the tables and columns in the schema above, explain briefly "
-            "why the query failed and provide corrected SQL.\n"
-            "Return exactly:\n"
-            "REFLECTION: ...\n"
-            "SQL: ```sql ... ```"
-        )
+    if has_error:
+        task = "TASK: DEBUG"
+        details = f"Error:\n{state['error']}"
     else:
-        prompt = (
-            "You are an extremely strict senior SQL reviewer.\n"
-            "Assume the query is wrong unless you can prove it satisfies every requirement.\n\n"
-            f"Schema:\n{state['schema_info']}\n\n"
-            f"User question:\n{state['question']}\n\n"
-            f"Generated SQL:\n```sql\n{state['sql']}\n```\n\n"
+        task = "TASK: REVIEW"
+        details = (
             f"Returned columns:\n{state['result_columns']}\n\n"
-            f"Sample rows:\n{state['result_rows'][:5]}\n\n"
-            "Using ONLY the tables and columns in the schema above, review the SQL carefully.\n"
-            "You must verify:\n"
-            "1. Every filter mentioned in the question is present\n"
-            "2. The correct aggregation is used (SUM vs COUNT vs AVG)\n"
-            "3. Grouping and ordering are correct\n"
-            "4. Ranking/limits are applied correctly\n"
-            "5. Date conditions are correct\n"
-            "6. The query is not missing joins or HAVING clauses\n"
-            "7. The SQL matches the meaning of the question, not just part of it\n\n"
-            "If ANY requirement is missing, even slightly, the query is incorrect.\n\n"
-            "Return EXACTLY in this format:\n\n"
-            "REFLECTION: <one short sentence explaining what is wrong or 'Query is correct'>\n"
-            "SQL:\n```sql\n<correct SQL>\n```"
+            f"Rows returned: {len(state['result_rows'])}"
+            f"{' (truncated)' if state.get('truncated') else ''}\n"
+            f"Sample rows:\n{state['result_rows'][:5]}"
         )
+    prompt = f"{task}\n\nUser question:\n{state['question']}\n\nGenerated SQL:\n```sql\n{state['sql']}\n```\n\n{details}"
 
-    content = _invoke_llm_with_retry([HumanMessage(content=prompt)])
-    content = content.strip()
+    timing = {}
+    content = _invoke_llm_with_retry([_system_message(state), HumanMessage(content=prompt)], timing).strip()
 
-    reflection_match = re.search(
-        r"REFLECTION:\s*(.*?)(?=SQL:)",
-        content,
-        re.DOTALL | re.IGNORECASE,
-    )
+    reflection_match = re.search(r"REFLECTION:\s*(.*?)(?=\bSQL:|$)", content, re.DOTALL | re.IGNORECASE)
     reflection = reflection_match.group(1).strip() if reflection_match else content
-    new_sql = _extract_sql(content)
+    sql_part = content[reflection_match.end():] if reflection_match else content
+    proposed_sql = _extract_sql(sql_part)
 
-    query_is_correct = "query is correct" in reflection.lower()
-    needs_revision = (
-        not query_is_correct
-        and new_sql.strip().lower() != state["sql"].strip().lower()
-    )
+    approved = not has_error and bool(_APPROVAL_RE.match(reflection))
+    has_new_sql = bool(proposed_sql) and _normalize_sql(proposed_sql) != _normalize_sql(state.get("sql"))
+    # Only swap in a revision we still have budget to execute, so the final
+    # state never pairs results with SQL that produced them.
+    apply_revision = not approved and has_new_sql and budget_left
 
     logger.info(
-        "Reflection complete | query_is_correct=%s | needs_revision=%s",
-        query_is_correct, needs_revision,
+        "Reflection complete | approved=%s | revised=%s",
+        approved, apply_revision,
     )
 
-    return {
-        **state,
+    update = {
         "reflection": reflection,
-        "sql": new_sql if needs_revision else state["sql"],
-        "needs_revision": needs_revision,
-        "success": not needs_revision and state.get("error") is None,
-        "attempt": state.get("attempt", 0) + 1,
-        "step_log": _log(
-            state,
-            "reflect",
-            "Reflection",
+        "needs_revision": not approved,
+        "verified": approved,
+        "reviewed": not has_error,
+        "revised": apply_revision,
+        "step_log": _step(
+            state, "reflect", "Reflection",
             reasoning=reflection,
-            sql=new_sql if needs_revision else state["sql"],
+            sql=proposed_sql if apply_revision else state.get("sql"),
+            **timing,
         ),
     }
+    if apply_revision:
+        update["sql"] = proposed_sql
+    return update
 
 
-#  Node 4: Done 
+#  Node 4: Done
 
-def node_done(state: AgentState) -> AgentState:
+def node_done(state: AgentState) -> dict:
     rows = state.get("result_rows", [])
+    success = state.get("error") is None and state.get("attempt", 0) > 0
     logger.info(
-        "Node: done | success=%s | rows=%d | attempts=%d",
-        state.get("success"), len(rows), state.get("attempt", 0),
+        "Node: done | success=%s | reviewed=%s | verified=%s | rows=%d | attempts=%d",
+        success, state.get("reviewed"), state.get("verified"), len(rows), state.get("attempt", 0),
     )
+    title = f"Done — {len(rows)} row(s) returned" if success else "Stopped — no successful query"
+    if success and not state.get("reviewed"):
+        title += " (review skipped)"
     return {
-        **state,
-        "step_log": _log(
-            state, "done",
-            f"Done — {len(rows)} row(s) returned",
-            sql=state["sql"],
-        ),
+        "success": success,
+        "step_log": _step(state, "done", title, sql=state.get("sql")),
     }

@@ -18,21 +18,21 @@ The agent translates it into SQL, runs it, and returns the results. But here's t
 
 ## Demo
 
-**1. Ask a question — the agent loop starts:**
+**Ask in plain English, or pick a suggestion:**
 
-![UI Overview](assets/ss_ui_preview.png)
+![Home](assets/ui_home.png)
 
-**2. The agent reflects — catches a logical error and rewrites the SQL:**
+**Get an answer with a trust signal.** *Verified* means the reviewer confirmed the query answers the question:
 
-![Reflection Step](assets/ss_reflection.png)
+![Answer](assets/ui_answer.png)
 
-**3. Second reflection — catches an edge case (products never ordered):**
+**Simple label → number results get a chart automatically:**
 
-![Edge Case Reflection](assets/ss_edge_case.png)
+![Chart](assets/ui_chart.png)
 
-**4. Final result — clean table output after self-correcting attempts:**
+**Every step is visible.** Here the reviewer caught that spend must only count completed orders, and fixed the query:
 
-![Results](assets/ss_results.png)
+![Steps](assets/ui_steps.png)
 
 ---
 
@@ -41,14 +41,15 @@ The agent translates it into SQL, runs it, and returns the results. But here's t
 ```
 You ask a question
         ↓
-[Generate SQL]   ←─────────────────────────┐
-        ↓                                  │
-[Execute SQL]                              │
-        ↓                                  │
-   Did it work?                            │
-   ├── Yes → [Review] → Correct? → [Done]  │
-   └── No  → [Reflect on the error] ───────┘
-              (max 3 attempts, then stops)
+[Generate SQL]  ← similar verified examples + business rules
+        ↓
+[Execute SQL]  ←──────────────────────────────┐   read-only, time-limited
+        ↓                                     │
+[Reflect / Review]                            │
+   ├── Correct            → [Done] ✓ verified │
+   ├── Reviewer fixed SQL → run the fix ──────┘
+   ├── No usable fix      → [Generate SQL] again
+   └── Out of attempts    → [Done] (last executed result, unverified)
 ```
 
 At each step you can see exactly what the agent is doing — what SQL it wrote, what error it got, and what it understood from that error. Nothing is hidden.
@@ -95,7 +96,10 @@ The goal was not just to generate SQL, but to model the iterative workflow of a 
 - Streaming responses with Server-Sent Events (SSE)
 - Structured agent state management
 - SQL safety validation
-- Local LLM inference with Ollama
+- Switchable LLM providers: local Ollama or Azure OpenAI
+- Switchable databases: SQLite sandbox or PostgreSQL, both read-only
+- API gateway with Kong (auth + rate limiting)
+- Text-to-SQL evaluation metrics (execution accuracy, row F1, LLM judge, reflection gain)
 - FastAPI + Streamlit integration
 - Transparent execution tracing
 
@@ -126,10 +130,11 @@ Attempt 2:
 |---|---|
 | LangGraph | Manages the generate → execute → reflect loop |
 | LangChain | Connects to the LLM |
-| Ollama | Runs the AI model locally on your machine (no API keys needed) |
+| Ollama **or** Azure OpenAI | The LLM — local and free, or hosted (switch with `LLM_PROVIDER`) |
+| SQLite sandbox **or** PostgreSQL | The data — built-in demo DB, or your Postgres (switch with `DB_BACKEND`) |
 | FastAPI | Backend API that runs the agent |
-| Streamlit | Web UI to interact with the agent |
-| SQLite | In-memory database with sample e-commerce data |
+| Kong | API gateway: API keys and rate limits |
+| Streamlit | Web UI |
 
 ---
 
@@ -165,188 +170,233 @@ Assign dense rank to products based on total revenue.
 sql_reflection_agent/
 ├── app/
 │   ├── agent/
-│   │   ├── graph.py      # LangGraph graph — the reflection loop
-│   │   ├── nodes.py      # generate_sql, execute_sql, reflect, done nodes
-│   │   ├── state.py      # AgentState — what the agent remembers between steps
-│   │   └── tools.py      # SQL execution + safety checks
-│   ├── api/
-│   │   └── routes.py     # FastAPI routes (/query, /query/stream, /schema, /health)
-│   ├── core/
-│   │   └── config.py     # Settings loaded from .env
+│   │   ├── graph.py            # LangGraph graph — the reflection loop
+│   │   ├── nodes.py            # generate_sql, execute_sql, reflect, done nodes
+│   │   ├── state.py            # AgentState
+│   │   ├── tools.py            # SQL pre-flight check + execution
+│   │   ├── examples.py         # few-shot retrieval of verified examples
+│   │   └── examples/demo.json  # verified {question, sql} pairs for the demo DB
+│   ├── api/routes.py           # /query, /query/stream, /schema, /info, /health, /ready
+│   ├── core/config.py          # settings from .env
 │   ├── db/
-│   │   └── seed.py       # SQLite setup + sample data
-│   ├── utils/
-│   │   └── logger.py     # Centralised logging
-│   └── main.py           # FastAPI app entrypoint
-├── streamlit_app/
-│   └── app.py            # Streamlit UI
-├── assets/               # Screenshots
-├── .env.example
-├── requirements.txt
-├── run.py                # Single-command launcher
-└── README.md
+│   │   ├── database.py         # picks the backend from DB_BACKEND
+│   │   ├── sqlite_backend.py   # sandbox: authorizer + query_only + timeout
+│   │   ├── postgres_backend.py # read-only transactions, pool, introspection
+│   │   └── seed.py             # demo data + schema notes
+│   ├── llm.py                  # picks the LLM from LLM_PROVIDER
+│   └── main.py
+├── streamlit_app/              # UI (streamlit_app.py) + API client
+├── evals/                      # golden set, metrics, LLM judge, runner
+├── kong/                       # gateway config template + start script
+├── db/postgres/                # demo Postgres schema/data + read-only role
+├── tests/
+├── .streamlit/config.toml      # UI theme
+├── Dockerfile / docker-compose.yml
+└── run.py                      # local launcher (no Kong)
 ```
 
 ---
 
-## Quickstart
+## Quickstart (local, no Docker)
 
 ### 1. Prerequisites
 
 - Python 3.11+
-- [Ollama](https://ollama.com) installed and running
+- **Either** [Ollama](https://ollama.com) with a model pulled (`ollama pull qwen2.5-coder`), **or** an Azure OpenAI deployment
 
-### 2. Pull a model
-
-```bash
-ollama pull qwen2.5-coder   # recommended for SQL tasks
-# or
-ollama pull mistral:7b
-```
-
-### 3. Start Ollama with CORS enabled
+### 2. Install
 
 ```bash
-OLLAMA_ORIGINS="*" ollama serve
-```
-Required only if Streamlit and FastAPI run on different origins.
-
-### 4. Clone and set up
-
-```bash
-git clone <your-repo>
-cd sql_reflection_agent
-
 python -m venv .venv
 source .venv/bin/activate      # Windows: .venv\Scripts\activate
-
 pip install -r requirements.txt
+cp .env.example .env
 ```
-### 5. Configure environment
 
-Create a `.env` file in the project root:
+### 3. Choose your LLM and database in `.env`
 
 ```env
-OLLAMA_BASE_URL=http://localhost:11434
+# Local Ollama (default)
+LLM_PROVIDER=ollama
 OLLAMA_MODEL=qwen2.5-coder
-OLLAMA_MAX_RETRIES=3
-OLLAMA_RETRY_DELAY=0.5
 
-MAX_ATTEMPTS=3
-API_HOST=0.0.0.0
-API_PORT=8000
-API_BASE=http://localhost:8000/api
+# …or Azure OpenAI
+LLM_PROVIDER=azure_openai
+AZURE_OPENAI_ENDPOINT=https://<resource>.openai.azure.com
+AZURE_OPENAI_API_KEY=...
+AZURE_OPENAI_DEPLOYMENT=gpt-4o
+
+# Built-in demo data (default)
+DB_BACKEND=sandbox
+
+# …or PostgreSQL (use a SELECT-only role)
+DB_BACKEND=postgres
+POSTGRES_URL=postgresql://sql_agent_ro:<password>@localhost:5432/shop
 ```
 
-Defaults work out of the box — edit only if your Ollama setup differs.
+The app refuses to start if the chosen provider or backend is missing required settings, and names what's missing.
 
-
-### 6. Run
+### 4. Run
 
 ```bash
-python run.py
+python run.py          # API on :8000, UI on :8501
+python run.py --dev    # with API hot reload
 ```
 
-- Streamlit UI → http://localhost:8501
-- FastAPI docs → http://localhost:8000/docs
+---
 
-Press `Ctrl+C` to stop both servers.
+## Run with Docker + Kong
+
+```
+Browser → Streamlit UI (:8501) ─┐
+API clients ────────────────────┴→ Kong (:8000) → FastAPI (internal only) → DB / LLM
+                                    │ API keys (X-API-Key)
+                                    │ rate limits per consumer
+```
+
+```bash
+cp .env.example .env
+# set KONG_UI_API_KEY and KONG_CLIENT_API_KEY, e.g.
+python -c "import secrets; print(secrets.token_hex(24))"
+
+docker compose up --build                     # Ollama on your host / Azure OpenAI
+docker compose --profile ollama up --build    # + Ollama container
+docker compose --profile postgres up --build  # + demo Postgres
+```
+
+- **Ollama on your host:** start it with `OLLAMA_HOST=0.0.0.0 ollama serve`, or the containers can't reach it. `/api/ready` reports this.
+- **Demo Postgres:** set `POSTGRES_ADMIN_PASSWORD` and `SQL_AGENT_RO_PASSWORD`, then `DB_BACKEND=postgres` and `POSTGRES_URL=postgresql://sql_agent_ro:<SQL_AGENT_RO_PASSWORD>@postgres:5432/shop`. It is seeded with the same demo data plus `COMMENT ON` notes, which the agent reads as business rules.
+
+### What Kong enforces ([kong/kong.yml.tmpl](kong/kong.yml.tmpl))
+
+| Route | Auth | Default limit |
+|---|---|---|
+| `/api/health`, `/api/ready` | public | 120/min per IP |
+| `/api/query`, `/api/query/stream` | `X-API-Key` | 10/min and 200/hour per consumer (UI key: 60/min) |
+| `/api/schema`, `/api/info` | `X-API-Key` | 120/min per consumer |
+
+- Each API consumer (the UI, each client or team) gets its own key and its own budget. To add one, copy the `api-client` entry under `consumers:`.
+- Over the limit, Kong returns `429` with `Retry-After`, and the UI shows a friendly message.
+- The FastAPI container isn't published, so nothing can bypass Kong.
+- Limits are set in `.env` (`RATE_LIMIT_*`).
+- Limits are enforced per Kong node (`policy: local`). If you run several Kong replicas, switch to `policy: redis`.
+
+---
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest                                   # fakes the LLM; no services needed
+
+# Postgres backend tests (skipped unless a database is given)
+docker compose --profile postgres up -d postgres
+TEST_POSTGRES_URL=postgresql://postgres:<admin-password>@localhost:5432/shop pytest tests/test_postgres.py
+```
+
+---
+
+## Evaluation — measuring semantic correctness
+
+`python -m evals.run_eval` runs a golden set of 52 questions ([evals/golden_demo.json](evals/golden_demo.json), easy to extra-hard, each built around a common SQL mistake) through the **real** agent and scores the answers. These metrics are the text-to-SQL counterpart of what RAGAS measures for RAG. **[evals/README.md](evals/README.md)** explains how each metric is computed and compares the saved runs (7b vs 3b model, review on vs off).
+
+```bash
+python -m evals.run_eval                                             # all metrics except the judge
+python -m evals.run_eval --judge                                     # + LLM SQL-equivalence judge
+python -m evals.run_eval --label x --out evals/runs/new.json --compare evals/runs/old.json  # save + show deltas
+python -m evals.run_eval --min-accuracy 0.85                         # exit 1 below threshold
+```
+
+| Group | Metric | What it tells you |
+|---|---|---|
+| Answer quality | `execution_accuracy` | Returned exactly the right rows (the headline number) |
+| | `result_precision` / `result_recall` / `result_f1` | Partial credit: how much of the answer was right or missing (like RAGAS *DataCompyScore*) |
+| | `valid_sql` | The final SQL ran without error |
+| | `exact_match` | SQL text identical to the golden SQL after normalizing formatting (strict) |
+| | `component_match` | Clause-by-clause similarity (tables, filters, grouping, ordering, limit, aggregates) — shows *which part* is wrong |
+| | `sql_equivalence` | An LLM judge decides whether the two queries mean the same thing for any data (like RAGAS *LLMSQLEquivalence*). Use `EVAL_JUDGE_PROVIDER` / `EVAL_JUDGE_MODEL` to judge with a different model than the agent |
+| Reflection | `first_attempt_accuracy`, `reflection_gain`, `fixed_by_reflection`, `broken_by_reflection` | Whether the reflection loop is earning its extra LLM calls |
+| Reviewer trust | `verified_precision`, `verified_recall`, `false_verified` | How far to trust the *Verified* label. `false_verified` (wrong but marked verified) is the costly case |
+| Cost | `avg_attempts`, `avg_llm_calls`, `avg_prompt_tokens`, `avg_output_tokens` | What quality costs |
+| Speed | `ttft_s`, `avg/p50/p95_latency_s`, `output_tokens_per_s`, `cold_start_s` | Time to first token, time per question, generation speed, model load |
+
+Results are also broken down by difficulty and by tag (window functions, date logic, NULL handling, business rules, ...), weakest first. To evaluate your own database, write a golden file of `{"question", "sql", "ordered"?, "difficulty"?, "tags"?}` entries and pass `--golden`.
+
+### Improving semantic correctness
+
+"The SQL ran, but it answered the wrong question" is the main failure mode. Measured with the eval above, the biggest improvements come from:
+
+1. **Business definitions in the schema.** Does "revenue" include cancelled orders? Put the rule where the model reads it: `COMMENT ON` in Postgres, or the notes in [app/db/seed.py](app/db/seed.py).
+2. **Verified examples.** Question→SQL pairs from `EXAMPLES_PATH` are added to the prompt: all of them while the file is small (up to `FEW_SHOT_STATIC_MAX`, so they stay in the cached prompt), otherwise the most similar ones per question. Grow this file from real questions you've checked.
+3. **An independent reviewer.** Check `verified_precision`. If the reviewer passes wrong answers, use a stronger model.
+4. **The eval set as a regression gate.** Run it before changing prompts or models, and compare with `--compare`.
+
+Next steps not built yet: a thumbs-up/down in the UI that feeds approved answers into the examples file; asking a clarifying question when a request is ambiguous; generating several candidate queries and taking a majority vote on their results (self-consistency).
 
 ---
 
 ## API Endpoints
 
-### `GET /api/health`
-Returns service status and configured model.
+Through Kong, all endpoints except `/health` and `/ready` require `X-API-Key`. Running without Kong, set `API_KEY` for the same protection.
 
-### `GET /api/schema`
-Returns the database schema as JSON.
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/health` | Liveness — the process is up |
+| `GET /api/ready` | Readiness — `503` unless the database and the configured LLM are reachable |
+| `GET /api/info` | Active LLM provider/model and database backend (no secrets) |
+| `GET /api/schema` | Tables and columns |
+| `POST /api/query` | Run the agent, return the full result |
+| `POST /api/query/stream` | Run the agent, stream each step as Server-Sent Events |
 
-### `POST /api/query`
-Blocking endpoint — runs the full agent and returns the complete result.
-
+Request:
 ```json
-{
-  "question": "Top 5 customers by total spend",
-  "max_attempts": 3
-}
+{ "question": "Top 5 customers by total spend", "max_attempts": 3 }
 ```
+`max_attempts` is optional (defaults to `MAX_ATTEMPTS`) and capped at `MAX_ATTEMPTS_LIMIT`.
 
 Response:
 ```json
 {
+  "request_id": "ce12fab6e5d6",
   "success": true,
+  "verified": true,
   "sql": "SELECT ...",
   "columns": ["name", "total"],
-  "rows": [["Alice", 1329.98], ...],
+  "rows": [["Alice Johnson", 4359.94]],
+  "truncated": false,
   "attempts": 1,
+  "error": null,
+  "warnings": [],
   "step_log": [...]
 }
 ```
 
-### `POST /api/query/stream`
-Streaming SSE endpoint — emits each agent step in real time.
-
-Each event is one of:
-- `{"type": "step", "step": {...}}` — a new step in the agent loop
-- `{"type": "result", "success": true, "columns": [...], "rows": [...]}` — final result
-- `{"type": "done"}` — stream complete
+- `success` — the final SQL executed without error. `verified` — the reviewer also confirmed it answers the question.
+- Errors: `401` bad key, `422` invalid input, `429` rate limited (Kong), `503` LLM or database unavailable, `504` agent timeout.
+- Stream events: `{"type": "step", ...}` per step, then `{"type": "result", ...}`, then `{"type": "done"}`.
 
 ---
 
-## How the Reflection Loop Works (Technical)
+## Safety
 
-The agent is a **LangGraph StateGraph** with 4 nodes:
+Read-only access is enforced by the database engine, not by keyword matching:
 
-1. **`generate_sql`** — prompts Ollama with the question + full schema context. On retry, also includes the previous error and reflection. Extracts SQL from the response.
-2. **`execute_sql`** — runs the SQL against SQLite. Only `SELECT` statements are allowed. On error, sets `error` in state.
-3. **`reflect`** — prompts Ollama to explain what went wrong and produce corrected SQL. On success, acts as a strict reviewer checking logical correctness against the schema.
-4. **`done`** — logs the final result.
+| | SQLite sandbox | PostgreSQL |
+|---|---|---|
+| Writes / DDL | Authorizer allows only reads; `PRAGMA query_only` | `READ ONLY` transaction, always rolled back; `default_transaction_read_only`; recommended SELECT-only role |
+| Multiple statements | Rejected by the driver | Rejected: sent via the extended protocol (`prepare=True`) |
+| Runaway queries | Progress-handler timeout (`SQL_TIMEOUT`) | `SET LOCAL statement_timeout` |
+| Result size | `MAX_RESULT_ROWS` cap | `MAX_RESULT_ROWS` cap |
 
-**Conditional routing after `execute_sql`:**
-- Success → `reflect` (one review pass)
-- Error + attempts remaining → `reflect` → `generate_sql`
-- Max attempts hit → `done` (returns best result so far)
-
-**What makes it a reflection agent vs a retry loop:**
-On each retry, `generate_sql` receives the original error *and* the LLM's own explanation of what went wrong. The model is correcting itself based on its own reasoning, not just re-running the same prompt.
-
----
-
-## Changing the Model
-
-Edit `.env`:
-
-```env
-OLLAMA_MODEL=mistral:7b
-```
-
-Restart with `python run.py`.
-
----
+Also:
+- Per-call LLM timeout with retries, plus an overall agent timeout.
+- Kong API keys and rate limits.
+- Restricted CORS.
+- Error responses that don't leak internals.
 
 ## Limitations
 
-This is a proof-of-concept reflection agent, not a production-grade SQL system.
-
-Current limitations:
-- The Latency is abit high, than what is expected, because it has multiple LLM calls
-- Reflection quality depends on the underlying LLM
-- Large schemas may exceed prompt context limits
-- Semantic correctness can still fail even if SQL executes successfully
-- SQLite-oriented prompting may not generalize perfectly to all SQL dialects
-
-Safety protections:
-- Only `SELECT` statements are allowed
-- Multiple SQL statements are rejected
-- Queries run against an isolated demo database
-
----
-
-## Extending the POC
-
-- **Connect a real DB** — swap `seed.py` for a PostgreSQL/MySQL connection
-- **Add memory** — use LangGraph checkpointing to remember past queries per session
-- **Multi-agent** — add a validator agent that checks SQL before execution
-- **Evaluation** — log all attempts + reflections to measure model accuracy over time
-- **Auth** — add API key middleware to the FastAPI routes
+- Latency: each question takes several LLM calls. On a local CPU model, expect about a minute.
+- Accuracy depends on the model and on how well the schema notes and examples capture your business rules — measure it with the eval.
+- Large schemas may exceed the prompt's context limit. Schema pruning (sending only the relevant tables) isn't built yet.
+- Kong limits the UI as a single consumer: everyone using the UI shares its budget.

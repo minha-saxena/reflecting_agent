@@ -1,0 +1,222 @@
+SQL REFLECTION AGENT - HOW TO RUN
+=================================
+
+There are two ways to run this project:
+
+  Option A - Docker (recommended): starts the API, the UI and the Kong
+             gateway together, with optional Postgres and Ollama.
+  Option B - Local Python: runs the API and UI directly with "python run.py".
+
+Either way, you first need a .env file and an LLM.
+
+
+---------------------------------------------------------------
+1. PREREQUISITES
+---------------------------------------------------------------
+
+  - Git
+  - Docker Desktop (for Option A)
+  - Python 3.11 (for Option B)
+  - One LLM provider:
+      * Ollama, running locally (https://ollama.com), or
+      * an Azure OpenAI deployment (endpoint, API key, deployment name)
+
+
+---------------------------------------------------------------
+2. CREATE YOUR .env FILE
+---------------------------------------------------------------
+
+Copy the template:
+
+    cp .env.example .env          (macOS / Linux / Git Bash)
+    copy .env.example .env        (Windows cmd / PowerShell)
+
+Then open .env and set at least the following.
+
+  LLM, option 1: Ollama (local)
+    LLM_PROVIDER=ollama
+    OLLAMA_MODEL=qwen2.5-coder
+    Pull the model once:  ollama pull qwen2.5-coder
+
+  LLM, option 2: Azure OpenAI
+    LLM_PROVIDER=azure_openai
+    AZURE_OPENAI_ENDPOINT=https://<resource>.openai.azure.com
+    AZURE_OPENAI_API_KEY=<your key>
+    AZURE_OPENAI_DEPLOYMENT=<your deployment, e.g. gpt-4o>
+
+  Database:
+    DB_BACKEND=sandbox     -> built-in demo data (SQLite); nothing else needed
+    DB_BACKEND=postgres    -> also set POSTGRES_URL (see section 5)
+
+  Kong keys (needed for Docker only). Generate two random keys:
+    python -c "import secrets; print(secrets.token_hex(24))"
+  and set:
+    KONG_UI_API_KEY=<key 1>
+    KONG_CLIENT_API_KEY=<key 2>
+
+
+---------------------------------------------------------------
+3. OPTION A - RUN WITH DOCKER (recommended)
+---------------------------------------------------------------
+
+Default stack (Kong + API + UI, demo SQLite data):
+
+    docker compose up --build
+
+Add the Ollama container (if Ollama is NOT installed on your machine):
+
+    docker compose --profile ollama up --build
+    docker compose exec ollama ollama pull qwen2.5-coder
+    Also set in .env:  DOCKER_OLLAMA_BASE_URL=http://ollama:11434
+
+Add the demo Postgres database:
+
+    docker compose --profile postgres up --build
+    (see section 5 for the .env settings)
+
+Then open:
+    UI               http://localhost:8501
+    API (via Kong)   http://localhost:8000/api/...
+
+Note: if Ollama runs on your host machine (not in Docker), start it with
+OLLAMA_HOST=0.0.0.0 so the containers can reach it.
+
+All API calls through Kong need the header  X-API-Key: <KONG_CLIENT_API_KEY>
+Example:
+
+    curl -X POST http://localhost:8000/api/query \
+         -H "Content-Type: application/json" \
+         -H "X-API-Key: <KONG_CLIENT_API_KEY>" \
+         -d "{\"question\": \"Top 5 customers by total spend\"}"
+
+Stop everything:
+
+    docker compose down          (keeps the data volumes)
+    docker compose down -v       (also deletes the Postgres / Ollama volumes)
+
+
+---------------------------------------------------------------
+4. OPTION B - RUN LOCALLY WITH PYTHON
+---------------------------------------------------------------
+
+Create a virtual environment and install the dependencies:
+
+    python -m venv .venv
+    .venv\Scripts\activate          (Windows)
+    source .venv/bin/activate       (macOS / Linux)
+    pip install -r requirements.txt
+
+Make sure your LLM is reachable (for example, Ollama running on
+http://localhost:11434), then start the API and UI together:
+
+    python run.py            normal mode
+    python run.py --dev      hot reload when files in app/ change
+
+Then open:
+    UI         http://localhost:8501
+    API        http://localhost:8000
+    API docs   http://localhost:8000/docs  (Swagger UI)
+    Health     http://localhost:8000/api/health
+
+Kong is not used in this mode. To protect the API anyway, set API_KEY in
+.env, and clients must then send  X-API-Key: <API_KEY>.
+
+Press Ctrl+C to stop both servers.
+
+
+---------------------------------------------------------------
+5. USING POSTGRES INSTEAD OF THE DEMO DATA
+---------------------------------------------------------------
+
+With the demo Postgres container (docker compose --profile postgres):
+
+    In .env:
+      POSTGRES_ADMIN_PASSWORD=<admin password>
+      SQL_AGENT_RO_PASSWORD=<read-only password>
+      DB_BACKEND=postgres
+      POSTGRES_URL=postgresql://sql_agent_ro:<read-only password>@postgres:5432/shop
+
+    The scripts in db/postgres/ create the "shop" database and a
+    SELECT-only role (sql_agent_ro) on first startup.
+
+    Running the API locally (Option B) against that container? Use
+    localhost instead of postgres in POSTGRES_URL.
+
+With your own Postgres database: point POSTGRES_URL at it and always use a
+read-only (SELECT-only) role.
+
+With your own SQLite file: keep DB_BACKEND=sandbox and set
+SQLITE_PATH=<path to file.db>. The file is opened read-only.
+
+
+---------------------------------------------------------------
+6. RUNNING THE TESTS
+---------------------------------------------------------------
+
+    pip install -r requirements-dev.txt
+    pytest
+
+
+---------------------------------------------------------------
+7. RUNNING THE EVALUATIONS
+---------------------------------------------------------------
+
+These call the real LLM and the configured database:
+
+    python -m evals.run_eval                          demo golden set
+    python -m evals.run_eval --judge                  + LLM equivalence judge
+    python -m evals.run_eval --limit 5                only the first 5 questions
+    python -m evals.run_eval --label my-change --out evals/runs/new.json
+                                                      save the results
+    python -m evals.run_eval --out evals/runs/new.json --compare evals/runs/<older run>.json
+                                                      show the change vs an older run
+    python -m evals.run_eval --min-accuracy 0.8       exit 1 below 80% accuracy
+
+The default golden set has 52 questions (evals/golden_demo.json); --limit 16
+runs only the original 16. The report covers accuracy, precision/recall, how
+much the review step helped, and speed (time to first token, latency, tokens).
+evals/README.md explains every metric and compares the saved runs in
+evals/runs/.
+
+To evaluate a different setup without editing .env, set variables for one
+run (Git Bash / macOS / Linux):
+
+    OLLAMA_MODEL=qwen2.5-coder:3b python -m evals.run_eval
+    REFLECT_ON_SUCCESS=false python -m evals.run_eval
+
+
+---------------------------------------------------------------
+8. TROUBLESHOOTING
+---------------------------------------------------------------
+
+  "Set KONG_UI_API_KEY in .env"
+      -> Fill in both KONG_* keys in .env (section 2).
+
+  Requests time out, or the first answer is very slow
+      -> Local models are slow on a cold start. The API warms the model up
+         in the background at startup (LLM_WARMUP=true), so wait a minute
+         or two after starting it. If it still times out, raise LLM_TIMEOUT
+         and AGENT_TIMEOUT in .env.
+
+  Answers are slow in general (Ollama running on the CPU)
+      -> REFLECT_ON_SUCCESS=false skips the review step when a query
+         returns rows (about 2x faster, but answers are not verified).
+      -> A smaller model is faster, e.g. OLLAMA_MODEL=qwen2.5-coder:3b
+         (run "ollama pull qwen2.5-coder:3b" first). Check its accuracy
+         with the evals (section 7) before switching.
+
+  API container can't reach Ollama
+      -> Start Ollama on the host with OLLAMA_HOST=0.0.0.0, or use
+         the ollama profile.
+
+  401 / 403 from the API
+      -> Send the X-API-Key header with the correct key.
+
+  429 Too Many Requests
+      -> Kong's rate limit was hit. Adjust the RATE_LIMIT_* values in .env.
+
+  Port already in use (8000 / 8501 / 5432 / 11434)
+      -> Stop the other process, or change the port mapping in
+         docker-compose.yml.
+
+For sample questions to try, see sample_questions.txt.
