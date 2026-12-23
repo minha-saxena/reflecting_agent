@@ -1,0 +1,96 @@
+# Default stack: Kong → API → (SQLite sandbox | Postgres) + Streamlit UI.
+#   docker compose up --build                       # LLM on the host / Azure OpenAI
+#   docker compose --profile ollama up --build      # + Ollama container
+#   docker compose --profile postgres up --build    # + demo Postgres
+services:
+  kong:
+    image: kong:3.9
+    entrypoint: ["/bin/sh", "/kong/render-and-start.sh"]
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /tmp/kong.yml
+      KONG_PROXY_LISTEN: 0.0.0.0:8000
+      KONG_ADMIN_LISTEN: "off"
+      KONG_STATUS_LISTEN: 0.0.0.0:8100
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_UI_API_KEY: ${KONG_UI_API_KEY:?Set KONG_UI_API_KEY in .env}
+      KONG_CLIENT_API_KEY: ${KONG_CLIENT_API_KEY:?Set KONG_CLIENT_API_KEY in .env}
+      RATE_LIMIT_QUERY_PER_MINUTE: ${RATE_LIMIT_QUERY_PER_MINUTE:-10}
+      RATE_LIMIT_QUERY_PER_HOUR: ${RATE_LIMIT_QUERY_PER_HOUR:-200}
+      RATE_LIMIT_UI_QUERY_PER_MINUTE: ${RATE_LIMIT_UI_QUERY_PER_MINUTE:-60}
+      RATE_LIMIT_API_PER_MINUTE: ${RATE_LIMIT_API_PER_MINUTE:-120}
+    volumes:
+      - ./kong:/kong:ro
+    ports:
+      - "8000:8000"                   # the only public API entry point
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "kong", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      API_KEY: ""                     # auth is enforced by Kong; the API isn't published
+      OLLAMA_BASE_URL: ${DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  ui:
+    build: .
+    command: ["streamlit", "run", "streamlit_app/streamlit_app.py", "--server.port", "8501", "--server.address", "0.0.0.0"]
+    env_file: .env
+    environment:
+      API_BASE: http://kong:8000/api
+      API_KEY: ${KONG_UI_API_KEY}
+    ports:
+      - "8501:8501"
+    depends_on:
+      kong:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [ollama]
+    volumes:
+      - ollama:/root/.ollama
+    ports:
+      - "11434:11434"
+
+  postgres:
+    image: postgres:16-alpine
+    profiles: [postgres]
+    environment:
+      POSTGRES_DB: shop
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:-change-me-admin}
+      SQL_AGENT_RO_PASSWORD: ${SQL_AGENT_RO_PASSWORD:-change-me-readonly}
+    volumes:
+      - ./db/postgres:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "shop"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  ollama:
+  pgdata:

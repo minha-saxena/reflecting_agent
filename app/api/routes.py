@@ -1,121 +1,184 @@
-import json
 import asyncio
-from fastapi import APIRouter
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+import json
+import secrets
+import uuid
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Security
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.security import APIKeyHeader
+from pydantic import BaseModel, Field
 from app.agent.graph import reflection_graph
-from app.db.seed import get_schema_info, get_connection
-from app.core.config import settings
+from app.agent.nodes import LLMUnavailableError
+from app.agent.state import AgentState, initial_state
 from app.agent.tools import sanitize_question
+from app.core.config import settings
+from app.db.database import DatabaseUnavailableError, dialect, get_schema_info, get_tables, is_demo, ping
+from app.llm import check_llm_ready
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
-router = APIRouter()
+
+_api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+def require_api_key(key: Optional[str] = Security(_api_key_header)) -> None:
+    """No-op when API_KEY is unset; otherwise the X-API-Key header must match."""
+    if not settings.API_KEY:
+        return
+    if not key or not secrets.compare_digest(key, settings.API_KEY):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key.")
+
+
+public_router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_api_key)])
 
 
 class QueryRequest(BaseModel):
-    question: str
-    max_attempts: int = 3
+    # Hard ceiling on raw input; sanitize_question trims to MAX_QUESTION_LENGTH
+    question: str = Field(..., min_length=1, max_length=5000)
+    max_attempts: Optional[int] = Field(default=None, ge=1, le=settings.MAX_ATTEMPTS_LIMIT)
+
+
+def _prepare(request: QueryRequest) -> tuple[AgentState, list[str], str]:
+    question, warnings = sanitize_question(request.question)
+    if not question:
+        raise HTTPException(status_code=422, detail="Question must not be blank.")
+    request_id = uuid.uuid4().hex[:12]
+    for w in warnings:
+        logger.warning("[%s] Input warning: %s", request_id, w)
+    max_attempts = request.max_attempts or settings.MAX_ATTEMPTS
+    logger.info("[%s] Query | max_attempts=%d | chars=%d", request_id, max_attempts, len(question))
+    return initial_state(question, get_schema_info(), max_attempts), warnings, request_id
+
+
+def _result(state: AgentState, warnings: list[str], request_id: str) -> dict:
+    return {
+        "request_id": request_id,
+        "success": state.get("success", False),
+        "verified": state.get("verified", False),
+        "reviewed": state.get("reviewed", False),
+        "question": state.get("question"),
+        "sql": state.get("sql"),
+        "columns": state.get("result_columns", []),
+        "rows": state.get("result_rows", []),
+        "truncated": state.get("truncated", False),
+        "attempts": state.get("attempt", 0),
+        "error": state.get("error"),
+        "warnings": warnings,
+    }
+
+
+def _public_error(e: BaseException) -> tuple[int, str]:
+    """Map internal failures to a status + message safe to show clients."""
+    if isinstance(e, LLMUnavailableError):
+        return 503, str(e)
+    if isinstance(e, DatabaseUnavailableError):
+        return 503, "The database is currently unavailable."
+    if isinstance(e, TimeoutError):
+        return 504, f"The agent did not finish within {settings.AGENT_TIMEOUT:g}s."
+    return 500, "Internal error while running the agent."
 
 
 # ── Health ────────────────────────────────────────────────────────────────────
 
-@router.get("/health")
+@public_router.get("/health")
 def health():
-    return {"status": "ok", "model": settings.OLLAMA_MODEL}
+    """Liveness: the process is up."""
+    return {"status": "ok"}
+
+
+@public_router.get("/ready")
+async def ready():
+    """Readiness: the database is queryable and the configured LLM is reachable."""
+    checks = {}
+    try:
+        await asyncio.to_thread(ping)
+        checks["database"] = {"ok": True, "detail": "reachable"}
+    except Exception as e:
+        logger.warning("Readiness: database check failed: %s", e)
+        checks["database"] = {"ok": False, "detail": "unreachable"}
+
+    llm_ok, llm_detail = await check_llm_ready()
+    if not llm_ok:
+        logger.warning("Readiness: LLM check failed: %s", llm_detail)
+    checks["llm"] = {"ok": llm_ok, "detail": llm_detail}
+
+    ok = all(c["ok"] for c in checks.values())
+    return JSONResponse(status_code=200 if ok else 503, content={"status": "ready" if ok else "not_ready", "checks": checks})
+
+
+# ── Info ──────────────────────────────────────────────────────────────────────
+
+@router.get("/info")
+def info():
+    """Non-secret runtime configuration, for the UI header."""
+    return {
+        "llm_provider": settings.LLM_PROVIDER,
+        "model": settings.llm_model_name,
+        "db_backend": settings.DB_BACKEND,
+        "dialect": dialect(),
+        "demo_data": is_demo(),
+        "max_attempts": settings.MAX_ATTEMPTS,
+        "max_attempts_limit": settings.MAX_ATTEMPTS_LIMIT,
+        "reflect_on_success": settings.REFLECT_ON_SUCCESS,
+    }
 
 
 # ── Schema ────────────────────────────────────────────────────────────────────
 
 @router.get("/schema")
 def schema():
-    conn = get_connection()
-    cursor = conn.cursor()
-    tables = {}
-    cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    for (table,) in cursor.fetchall():
-        cursor.execute(f"PRAGMA table_info({table})")
-        tables[table] = [
-            {"name": row[1], "type": row[2], "pk": bool(row[5])}
-            for row in cursor.fetchall()
-        ]
-    return {"tables": tables, "schema_info": get_schema_info()}
+    try:
+        return {"tables": get_tables(), "schema_info": get_schema_info()}
+    except DatabaseUnavailableError:
+        raise HTTPException(status_code=503, detail="The database is currently unavailable.")
 
 
 # ── Query (streaming SSE) ─────────────────────────────────────────────────────
 
+def _sse(payload: dict) -> str:
+    return f"data: {json.dumps(payload, default=str)}\n\n"
+
+
 @router.post("/query/stream")
 async def query_stream(request: QueryRequest):
-    question, warnings = sanitize_question(request.question)
-
-    if warnings:
-        for w in warnings:
-            logger.warning("Input sanitization warning: %s", w)
-
-    logger.info(
-        "Streaming query | question=%s | max_attempts=%d",
-        question, request.max_attempts,
-    )
+    state, warnings, request_id = _prepare(request)
 
     async def event_generator():
-        initial_state = {
-            "question": question,
-            "schema_info": get_schema_info(),
-            "sql": None,
-            "result_columns": [],
-            "result_rows": [],
-            "error": None,
-            "reflection": None,
-            "attempt": 0,
-            "max_attempts": request.max_attempts,
-            "step_log": [],
-            "success": False,
-        }
-
         seen_steps = 0
-        last_valid_state = initial_state
+        last_state = state
+        failure = None
 
         try:
-            async for state in reflection_graph.astream(initial_state):
-                for node_name, node_state in state.items():
-                    if not node_state:
-                        continue
-
-                    last_valid_state = node_state
-                    step_log = node_state.get("step_log", [])
-
+            async with asyncio.timeout(settings.AGENT_TIMEOUT):
+                async for snapshot in reflection_graph.astream(state, stream_mode="values"):
+                    last_state = snapshot
+                    step_log = snapshot.get("step_log", [])
                     while seen_steps < len(step_log):
-                        step = step_log[seen_steps]
-                        yield f"data: {json.dumps({'type': 'step', 'step': step})}\n\n"
+                        yield _sse({"type": "step", "step": step_log[seen_steps]})
                         seen_steps += 1
-                        await asyncio.sleep(0)
 
         except Exception as e:
-            logger.error("Agent error during streaming: %s", str(e))
-            yield f"data: {json.dumps({'type': 'step', 'step': {'step': 'error', 'title': 'Agent error', 'error': str(e)}})}\n\n"
+            logger.exception("[%s] Agent error during streaming", request_id)
+            _, message = _public_error(e)
+            failure = message
+            yield _sse({"type": "step", "step": {"step": "error", "title": "Agent error", "error": message}})
 
-        result = {
-            "type": "result",
-            "success": last_valid_state.get("success", False),
-            "columns": last_valid_state.get("result_columns", []),
-            "rows": last_valid_state.get("result_rows", []),
-            "attempts": last_valid_state.get("attempt", 0) + 1,
-            "sql": last_valid_state.get("sql"),
-        }
+        result = _result(last_state, warnings, request_id)
+        if failure:
+            # A partial state from an aborted run must not look like a success
+            result.update(success=False, verified=False, error=failure)
         logger.info(
-            "Stream complete | success=%s | rows=%d | attempts=%d",
-            result["success"], len(result["rows"]), result["attempts"],
+            "[%s] Stream complete | success=%s | verified=%s | rows=%d | attempts=%d",
+            request_id, result["success"], result["verified"], len(result["rows"]), result["attempts"],
         )
-        yield f"data: {json.dumps(result)}\n\n"
-        yield "data: {\"type\": \"done\"}\n\n"
+        yield _sse({"type": "result", **result})
+        yield _sse({"type": "done"})
 
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Request-ID": request_id},
     )
 
 
@@ -123,42 +186,19 @@ async def query_stream(request: QueryRequest):
 
 @router.post("/query")
 async def query(request: QueryRequest):
-    question, warnings = sanitize_question(request.question)
+    state, warnings, request_id = _prepare(request)
 
-    if warnings:
-        for w in warnings:
-            logger.warning("Input sanitization warning: %s", w)
+    try:
+        async with asyncio.timeout(settings.AGENT_TIMEOUT):
+            final_state = await reflection_graph.ainvoke(state)
+    except Exception as e:
+        logger.exception("[%s] Agent error", request_id)
+        status, message = _public_error(e)
+        raise HTTPException(status_code=status, detail=message, headers={"X-Request-ID": request_id})
 
-    logger.info("Blocking query | question=%s | max_attempts=%d", question, request.max_attempts)
-
-    initial_state = {
-        "question": question,
-        "schema_info": get_schema_info(),
-        "sql": None,
-        "result_columns": [],
-        "result_rows": [],
-        "error": None,
-        "reflection": None,
-        "attempt": 0,
-        "max_attempts": request.max_attempts,
-        "step_log": [],
-        "success": False,
-    }
-
-    final_state = await reflection_graph.ainvoke(initial_state)
-
+    result = _result(final_state, warnings, request_id)
     logger.info(
-        "Blocking query complete | success=%s | attempts=%d",
-        final_state["success"], final_state["attempt"] + 1,
+        "[%s] Query complete | success=%s | verified=%s | attempts=%d",
+        request_id, result["success"], result["verified"], result["attempts"],
     )
-
-    return {
-        "success": final_state["success"],
-        "question": final_state["question"],
-        "sql": final_state["sql"],
-        "columns": final_state["result_columns"],
-        "rows": final_state["result_rows"],
-        "attempts": final_state["attempt"] + 1,
-        "step_log": final_state["step_log"],
-        "error": final_state.get("error"),
-    }
+    return {**result, "step_log": final_state.get("step_log", [])}

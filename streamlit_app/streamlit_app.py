@@ -1,281 +1,358 @@
-import streamlit as st
-import requests
-import json
-import pandas as pd
+import html
+import sys
 import time
-from dotenv import load_dotenv
-import os
+from pathlib import Path
+import altair as alt
+import pandas as pd
+import streamlit as st
 
-load_dotenv()
-API_BASE = os.getenv("API_BASE", "http://localhost:8000/api")
+sys.path.insert(0, str(Path(__file__).parent))   # `streamlit run` does this; test runners don't
+from api_client import ApiError, get_info, get_ready, get_schema, stream_query  # noqa: E402
 
 st.set_page_config(
-    page_title="SQL Reflection Agent",
-    page_icon="⟳",
+    page_title="SQL Agent",
+    page_icon=":material/database:",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
-#  Styles 
+# ── Styles ────────────────────────────────────────────────────────────────────
+# Neutral, translucent colours so the page works in Streamlit's light and dark themes.
 st.markdown("""
 <style>
-.node-row { display: flex; gap: 12px; align-items: center; margin: 12px 0; }
-.node-box {
-    padding: 10px 18px; border-radius: 8px; font-size: 13px; font-weight: 600;
-    border: 1.5px solid #333; color: #888; background: #1a1a1f;
-    text-align: center; min-width: 130px;
+#MainMenu, footer, [data-testid="stDecoration"] { visibility: hidden; }
+header[data-testid="stHeader"] { background: transparent; }
+.block-container { max-width: 1040px; padding-top: 2.2rem; padding-bottom: 6rem; }
+
+.brand { display: flex; align-items: center; gap: .6rem; margin-bottom: .2rem; }
+.brand-mark {
+  width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center;
+  background: #4F46E5; color: #fff; font-weight: 700; font-size: 15px;
 }
-.node-box.active { border-color: #00d4a0; color: #00d4a0; background: #001a14; }
-.node-box.done   { border-color: #40d080; color: #40d080; background: #001a0d; }
-.node-box.error  { border-color: #f04060; color: #f04060; background: #1a0010; }
-.arrow { color: #444; font-size: 18px; }
-.step-gen     { border-left: 3px solid #00d4a0; padding-left: 10px; }
-.step-execute { border-left: 3px solid #40d080; padding-left: 10px; }
-.step-reflect { border-left: 3px solid #f0a500; padding-left: 10px; }
-.step-error   { border-left: 3px solid #f04060; padding-left: 10px; }
-.step-done    { border-left: 3px solid #40d080; padding-left: 10px; }
-.badge {
-    display: inline-block; padding: 2px 8px; border-radius: 4px;
-    font-size: 11px; font-weight: 600; margin-left: 8px;
+.brand-name { font-weight: 650; font-size: 1.05rem; letter-spacing: -.01em; }
+.muted { opacity: .62; font-size: .85rem; }
+
+.conn { border: 1px solid rgba(128,128,128,.22); border-radius: 12px; padding: .75rem .9rem; margin: .4rem 0 1rem; }
+.conn-row { display: flex; justify-content: space-between; gap: .5rem; font-size: .84rem; padding: .18rem 0; }
+.conn-row span:first-child { opacity: .6; }
+.conn-row span:last-child { font-weight: 550; text-align: right; overflow-wrap: anywhere; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: .4rem; }
+.dot.ok { background: #16A34A; } .dot.bad { background: #DC2626; } .dot.unknown { background: #9CA3AF; }
+
+.hero { text-align: center; margin: 9vh 0 1.6rem; }
+.hero h1 { font-size: 2rem; font-weight: 700; letter-spacing: -.02em; margin-bottom: .3rem; }
+.hero p { opacity: .65; font-size: 1rem; }
+
+.st-key-suggestions button {
+  text-align: left; justify-content: flex-start; min-height: 64px; border-radius: 12px;
+  border: 1px solid rgba(128,128,128,.25); font-weight: 450;
 }
-.badge-gen     { background: #001a14; color: #00d4a0; border: 1px solid #00d4a080; }
-.badge-execute { background: #001a0d; color: #40d080; border: 1px solid #40d08080; }
-.badge-reflect { background: #1a1000; color: #f0a500; border: 1px solid #f0a50080; }
-.badge-error   { background: #1a0010; color: #f04060; border: 1px solid #f0406080; }
-.badge-done    { background: #001a0d; color: #40d080; border: 1px solid #40d08080; }
+.st-key-suggestions button:hover { border-color: #4F46E5; color: inherit; }
+.st-key-suggestions button p { font-size: .92rem; }
+
+.meta { font-size: .84rem; opacity: .7; }
+.pill {
+  display: inline-flex; align-items: center; gap: .3rem; padding: .12rem .55rem; border-radius: 999px;
+  font-size: .8rem; font-weight: 600; margin-right: .5rem;
+}
+.pill.ok { background: rgba(22,163,74,.12); color: #15803D; }
+.pill.warn { background: rgba(217,119,6,.14); color: #B45309; }
+.step { border-left: 2px solid rgba(128,128,128,.3); padding: .1rem 0 .6rem .9rem; margin-left: .3rem; }
+.step-title { font-weight: 600; font-size: .9rem; }
+.step-note { font-size: .85rem; opacity: .75; }
 </style>
 """, unsafe_allow_html=True)
 
-
-#  Header 
-st.markdown("## SQL Reflection Agent")
-st.markdown("LangGraph · LangChain · Ollama · SQLite")
-st.divider()
-
-#  Sidebar 
-with st.sidebar:
-    st.markdown("### Config")
-    max_attempts = st.slider("Max reflection attempts", 1, 5, 3)
-
-    st.markdown("### Schema")
-    try:
-        schema_resp = requests.get(f"{API_BASE}/schema", timeout=3)
-        if schema_resp.ok:
-            schema_data = schema_resp.json()
-            for table, cols in schema_data["tables"].items():
-                with st.expander(f"{table}"):
-                    for col in cols:
-                        pk = " 🔑" if col["pk"] else ""
-                        st.code(f"{col['name']}  {col['type']}{pk}", language=None)
-    except Exception:
-        st.warning("API not reachable. Start FastAPI first.")
-
-    st.markdown("### Try these")
-    suggestions = [
-        "Calculate total revenue for each product category.",
-        "Rank customers by number of orders, show their rank and total spend",
-        "For each order, show customer's previous order date.",
-        "Get orders where quantity is greater than average quantity of that product",
-        "Assign dense rank to products based on total revenue.",
-        "Customers who never placed an order",
-    ]
-    for s in suggestions:
-        if st.button(s, use_container_width=True, key=f"sug_{s}"):
-            st.session_state["question"] = s
-
-    st.markdown("---")
-    st.markdown("### Ollama")
-    st.code("OLLAMA_ORIGINS='*' ollama serve", language="bash")
-
-#  Main input 
-question = st.text_area(
-    "Ask a question about the database",
-    value=st.session_state.get("question", ""),
-    placeholder="e.g. Show me top 5 customers by total order value",
-    height=80,
-    key="question_input",
-)
-
-run_col, _ = st.columns([1, 5])
-run_clicked = run_col.button("▶ Run Agent", type="primary", use_container_width=True)
-
-#  Node graph UI 
-st.markdown("### Agent Loop")
-node_cols = st.columns([3, 1, 3, 1, 3, 1, 3])
-node_placeholders = {
-    "generate": node_cols[0].empty(),
-    "execute":  node_cols[2].empty(),
-    "reflect":  node_cols[4].empty(),
-    "done":     node_cols[6].empty(),
+STEP_LABELS = {
+    "generate": "Writing SQL",
+    "execute": "Running query",
+    "error": "Query failed",
+    "reflect": "Reviewing result",
+    "done": "Finishing up",
 }
-node_cols[1].markdown("<div style='text-align:center;font-size:20px;padding-top:8px'>→</div>", unsafe_allow_html=True)
-node_cols[3].markdown("<div style='text-align:center;font-size:20px;padding-top:8px'>→</div>", unsafe_allow_html=True)
-node_cols[5].markdown("<div style='text-align:center;font-size:20px;padding-top:8px'>→</div>", unsafe_allow_html=True)
 
-def render_node(placeholder, label, subtitle, state="idle"):
-    placeholder.markdown(
-        f'<div class="node-box {state}">{label}<br/>'
-        f'<span style="font-size:10px;font-weight:400;opacity:0.7">{subtitle}</span></div>',
+DEMO_SUGGESTIONS = [
+    "What's the total revenue for each product category?",
+    "Who are our top 3 customers by spend?",
+    "Which products have never been ordered?",
+    "How many orders were cancelled vs completed?",
+]
+
+
+# ── Data loading ──────────────────────────────────────────────────────────────
+
+@st.cache_data(ttl=60, show_spinner=False)
+def load_info():
+    try:
+        return get_info(), None
+    except ApiError as e:
+        return None, e.friendly
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def load_ready():
+    try:
+        return get_ready()
+    except ApiError:
+        return None
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_schema():
+    try:
+        return get_schema(), None
+    except ApiError as e:
+        return None, e.friendly
+
+
+# ── State ─────────────────────────────────────────────────────────────────────
+
+st.session_state.setdefault("history", [])       # [{question, result, steps, error, elapsed}]
+st.session_state.setdefault("pending", None)
+
+
+def ask(question: str):
+    st.session_state.pending = question
+
+
+def new_chat():
+    st.session_state.history = []
+    st.session_state.pending = None
+
+
+# ── Sidebar ───────────────────────────────────────────────────────────────────
+
+info, info_error = load_info()
+ready = load_ready()
+
+with st.sidebar:
+    st.markdown(
+        '<div class="brand"><div class="brand-mark">Q</div>'
+        '<div class="brand-name">SQL Agent</div></div>'
+        '<div class="muted">Ask questions in plain English. Every query is checked before you see it.</div>',
         unsafe_allow_html=True,
     )
+    st.write("")
+    st.button("New conversation", icon=":material/add:", use_container_width=True, on_click=new_chat)
 
-def reset_nodes():
-    render_node(node_placeholders["generate"], "Generate SQL",  "NL → SQL")
-    render_node(node_placeholders["execute"],  "Execute",       "Run in SQLite")
-    render_node(node_placeholders["reflect"],  "Reflect",       "Analyse error")
-    render_node(node_placeholders["done"],     "Done",          "Return results")
+    if info:
+        checks = (ready or {}).get("checks", {})
 
-reset_nodes()
+        def dot(name):
+            c = checks.get(name)
+            return "unknown" if c is None else ("ok" if c["ok"] else "bad")
 
-NODE_MAP = {
-    "generate": "generate",
-    "execute":  "execute",
-    "error":    "execute",
-    "reflect":  "reflect",
-    "done":     "done",
-}
+        provider = {"ollama": "Ollama", "azure_openai": "Azure OpenAI"}.get(info["llm_provider"], info["llm_provider"])
+        database = "Sandbox (demo data)" if info["demo_data"] else f"{info['dialect']}"
+        st.markdown(
+            f'<div class="conn">'
+            f'<div class="conn-row"><span>Model</span><span><i class="dot {dot("llm")}"></i>{provider} · {info["model"]}</span></div>'
+            f'<div class="conn-row"><span>Database</span><span><i class="dot {dot("database")}"></i>{database}</span></div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+        if ready and ready.get("status") != "ready":
+            problems = [f"{k}: {v['detail']}" for k, v in ready.get("checks", {}).items() if not v["ok"]]
+            st.warning("Service degraded — " + "; ".join(problems), icon=":material/warning:")
+    else:
+        st.error(info_error or "API unavailable.", icon=":material/cloud_off:")
 
-#  Step log + results placeholders 
-st.markdown("### Step Log")
-timeline_placeholder = st.empty()
+    with st.expander("Settings", icon=":material/tune:"):
+        limit = (info or {}).get("max_attempts_limit", 5)
+        default = min((info or {}).get("max_attempts", 3), limit)
+        max_attempts = st.slider(
+            "Max attempts", 1, limit, default,
+            help="How many SQL attempts the agent may make, including fixes suggested by the reviewer.",
+        )
 
-st.markdown("### Results")
-results_placeholder = st.empty()
+    schema, schema_error = load_schema() if info else (None, None)
+    if schema:
+        with st.expander("Schema", icon=":material/table_chart:"):
+            for table, cols in schema["tables"].items():
+                st.markdown(f"**{table}**")
+                st.dataframe(
+                    pd.DataFrame([{"column": c["name"], "type": c["type"], "key": "PK" if c["pk"] else ""} for c in cols]),
+                    hide_index=True, use_container_width=True,
+                )
 
-#  Run agent 
-if run_clicked and question.strip():
-    steps = []
-    result_data = None
 
-    reset_nodes()
-    timeline_placeholder.info("Agent running…")
-    results_placeholder.empty()
+# ── Rendering helpers ─────────────────────────────────────────────────────────
 
-    active_nodes = set()
+def chart_for(df: pd.DataFrame):
+    """Return a chart spec for simple label → number results, else None."""
+    if len(df) < 2 or len(df) > 50:
+        return None
+    numeric = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c]) and not c.lower().endswith("id")]
+    labels = [c for c in df.columns if c not in numeric and not pd.api.types.is_numeric_dtype(df[c])]
+    if len(labels) != 1 or not 1 <= len(numeric) <= 3:
+        return None
+    label = labels[0]
+    is_time = pd.to_datetime(df[label], errors="coerce", format="mixed").notna().all()
+    return {"kind": "line" if is_time else "bar", "x": label, "y": numeric}
 
-    # Check API is reachable before streaming
-    try:
-        requests.get(f"{API_BASE}/health", timeout=3)
-    except requests.exceptions.ConnectionError:
-        st.error("Cannot reach FastAPI. Run: `python run.py`")
-        st.stop()
 
-    # Stream agent execution
-    try:
-        with requests.post(
-            f"{API_BASE}/query/stream",
-            json={"question": question.strip(), "max_attempts": max_attempts},
-            stream=True,
-            timeout=360,
-        ) as resp:
-            for raw_line in resp.iter_content(chunk_size=None):
-                if not raw_line:
-                    continue
+def render_chart(df: pd.DataFrame, chart: dict, idx: int):
+    y = chart["y"][0]
+    if len(chart["y"]) > 1:
+        y = st.selectbox("Measure", chart["y"], key=f"measure_{idx}")
+    x = chart["x"]
+    if chart["kind"] == "line":
+        spec = alt.Chart(df).mark_line(point=True, color="#4F46E5").encode(
+            x=alt.X(f"{x}:T", title=None), y=alt.Y(f"{y}:Q", title=y), tooltip=[x, y],
+        )
+    else:
+        # Horizontal bars keep long labels readable and preserve the query's row order
+        spec = alt.Chart(df).mark_bar(color="#4F46E5", cornerRadiusEnd=3).encode(
+            y=alt.Y(f"{x}:N", sort=None, title=None, axis=alt.Axis(labelLimit=220)),
+            x=alt.X(f"{y}:Q", title=y, axis=alt.Axis(tickCount=5, format="~s")),
+            tooltip=[x, y],
+        ).properties(height=alt.Step(34))
+    st.altair_chart(spec, use_container_width=True)
 
-                # iter_content returns bytes; split on newlines manually
-                for line in raw_line.decode("utf-8").splitlines():
-                    line = line.strip()
-                    if not line.startswith("data: "):
-                        continue
 
-                    try:
-                        payload = json.loads(line[6:])
-                    except json.JSONDecodeError:
-                        continue
+def render_steps(steps: list[dict]):
+    for i, s in enumerate(steps, 1):
+        title = STEP_LABELS.get(s.get("step"), s.get("title", "Step"))
+        note = s.get("title", "")
+        if s.get("reasoning") and s.get("step") in ("reflect", "generate"):
+            note = s["reasoning"]
+        st.markdown(
+            f'<div class="step"><div class="step-title">{i}. {title}</div>'
+            f'<div class="step-note">{html.escape(note)}</div></div>',
+            unsafe_allow_html=True,
+        )
+        if s.get("sql") and s.get("step") in ("generate", "reflect"):
+            st.code(s["sql"], language="sql", wrap_lines=True)
+        if s.get("error"):
+            st.caption(f":red[{s['error']}]")
 
-                    if payload["type"] == "step":
-                        step = payload["step"]
-                        steps.append(step)
-                        step_type = step.get("step", "")
 
-                        node_key = NODE_MAP.get(step_type)
-                        if node_key:
-                            for k in list(active_nodes):
-                                render_node(
-                                    node_placeholders[k],
-                                    k.capitalize(),
-                                    {"generate": "NL → SQL", "execute": "Run in SQLite",
-                                     "reflect": "Analyse error", "done": "Return results"}.get(k, ""),
-                                    "done" if step_type != "error" else "error",
-                                )
-                            active_nodes = {node_key}
-                            render_node(
-                                node_placeholders[node_key],
-                                node_key.capitalize(),
-                                {"generate": "NL → SQL", "execute": "Run in SQLite",
-                                 "reflect": "Analyse error", "done": "Return results"}.get(node_key, ""),
-                                "active",
-                            )
+def render_answer(entry: dict, idx: int):
+    result, steps, error = entry.get("result"), entry.get("steps", []), entry.get("error")
 
-                        with timeline_placeholder.container():
-                            for i, s in enumerate(steps):
-                                stype = s.get("step", "generate")
-                                badge_map = {
-                                    "generate": ("badge-gen",     "GENERATE"),
-                                    "execute":  ("badge-execute", "EXECUTE"),
-                                    "reflect":  ("badge-reflect", "REFLECT"),
-                                    "error":    ("badge-error",   "ERROR"),
-                                    "done":     ("badge-done",    "DONE"),
-                                }
-                                badge_cls, badge_label = badge_map.get(stype, ("badge-gen", stype.upper()))
-                                with st.expander(
-                                    f"{str(i+1).zfill(2)}  {s.get('title', '')}",
-                                    expanded=(i == len(steps) - 1),
-                                ):
-                                    if s.get("reasoning"):
-                                        st.markdown(f"**Reasoning:** {s['reasoning']}")
-                                    if s.get("sql"):
-                                        st.code(s["sql"], language="sql")
-                                    if s.get("error"):
-                                        st.error(s["error"])
+    if error:
+        st.error(error, icon=":material/error:")
+        return
+    if not result:
+        st.warning("The agent stopped without returning a result.", icon=":material/warning:")
+        return
 
-                    elif payload["type"] == "result":
-                        result_data = payload
+    rows, cols = result.get("rows", []), result.get("columns", [])
+    attempts = result.get("attempts", 0)
 
-                    elif payload["type"] == "done":
-                        break
+    if not result.get("success"):
+        st.error(
+            f"Couldn't produce a working query after {attempts} attempt(s)."
+            + (f"\n\nLast error: {result['error']}" if result.get("error") else ""),
+            icon=":material/error:",
+        )
+        with st.expander("What the agent tried"):
+            render_steps(steps)
+        return
 
-    except Exception as e:
-        st.error(f"Streaming error: {e}")
+    # Older APIs don't send "reviewed"; for them every successful answer was reviewed
+    reviewed = result.get("reviewed", True)
+    if result.get("verified"):
+        status = '<span class="pill ok">✓ Verified</span>'
+    elif reviewed:
+        status = '<span class="pill warn">! Review suggested</span>'
+    else:
+        status = '<span class="pill warn">Not reviewed</span>'
+    meta = f"{len(rows)} row{'s' if len(rows) != 1 else ''} · {attempts} attempt{'s' if attempts != 1 else ''} · {entry.get('elapsed', 0):.1f}s"
+    st.markdown(f"{status}<span class='meta'>{meta}</span>", unsafe_allow_html=True)
+    if not result.get("verified"):
+        st.caption(
+            "The reviewer couldn't confirm this answers the question exactly. Check the SQL before relying on it."
+            if reviewed else
+            "The review step is turned off for faster answers (REFLECT_ON_SUCCESS=false). Check the SQL before relying on it."
+        )
+    if result.get("truncated"):
+        st.caption(f"Showing the first {len(rows)} rows.")
 
-    #  Final node states 
-    if result_data:
-        for k in active_nodes:
-            render_node(
-                node_placeholders[k],
-                k.capitalize(),
-                {"generate": "NL → SQL", "execute": "Run in SQLite",
-                 "reflect": "Analyse error", "done": "Return results"}.get(k, ""),
-                "done" if result_data.get("success") else "error",
+    df = pd.DataFrame(rows, columns=cols) if cols else pd.DataFrame()
+    chart = chart_for(df) if not df.empty else None
+    tab_names = ["Results"] + (["Chart"] if chart else []) + ["SQL", "Steps"]
+    tabs = dict(zip(tab_names, st.tabs(tab_names)))
+
+    with tabs["Results"]:
+        if df.empty:
+            st.info("The query ran successfully but returned no rows.", icon=":material/info:")
+        else:
+            st.dataframe(df, hide_index=True, use_container_width=True)
+            st.download_button(
+                "Download CSV", df.to_csv(index=False).encode("utf-8"),
+                file_name="query_result.csv", mime="text/csv",
+                icon=":material/download:", key=f"dl_{idx}",
             )
-        if result_data.get("success"):
-            render_node(node_placeholders["done"], "Done", "Return results", "done")
+    if chart:
+        with tabs["Chart"]:
+            render_chart(df, chart, idx)
+    with tabs["SQL"]:
+        st.code(result.get("sql") or "", language="sql", wrap_lines=True)
+    with tabs["Steps"]:
+        render_steps(steps)
 
-    #  Render results 
-    if result_data and result_data.get("success"):
-        cols = result_data.get("columns", [])
-        rows = result_data.get("rows", [])
-        attempts = result_data.get("attempts", 1)
 
-        with results_placeholder.container():
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Rows", len(rows))
-            m2.metric("Columns", len(cols))
-            m3.metric("Attempts", attempts)
+def run_question(question: str) -> dict:
+    """Stream one agent run, showing live progress. Returns a history entry."""
+    entry = {"question": question, "steps": [], "result": None, "error": None, "elapsed": 0.0}
+    start = time.perf_counter()
+    with st.status("Thinking…", expanded=False) as status:
+        try:
+            for event in stream_query(question, max_attempts):
+                if event["type"] == "step":
+                    step = event["step"]
+                    entry["steps"].append(step)
+                    label = STEP_LABELS.get(step.get("step"), "Working")
+                    status.update(label=f"{label}…")
+                    st.write(f"{label} — {step.get('title', '')}")
+                elif event["type"] == "result":
+                    entry["result"] = event
+        except ApiError as e:
+            entry["error"] = e.friendly
+        entry["elapsed"] = time.perf_counter() - start
 
-            if cols and rows:
-                df = pd.DataFrame(rows, columns=cols)
-                st.dataframe(df, use_container_width=True)
-            else:
-                st.info("Query executed successfully — no rows returned.")
+        result = entry["result"]
+        if entry["error"] or not result or not result.get("success"):
+            status.update(label="Couldn't answer", state="error")
+        else:
+            status.update(label=f"Answered in {entry['elapsed']:.1f}s", state="complete")
+    return entry
 
-            with st.expander("Final SQL"):
-                st.code(result_data.get("sql", ""), language="sql")
 
-    elif result_data:
-        results_placeholder.error(f"Agent failed after {result_data.get('attempts', 1)} attempt(s).")
+# ── Main ──────────────────────────────────────────────────────────────────────
 
-    elif not result_data and steps:
-        results_placeholder.warning("Stream ended without a result. Check terminal for errors.")
+history = st.session_state.history
+pending = st.session_state.pending
 
-elif run_clicked:
-    st.warning("Please enter a question.")
+if not history and not pending:
+    st.markdown(
+        '<div class="hero"><h1>Ask your data a question</h1>'
+        '<p>Answers come from live SQL. You can see the query and every step the agent took.</p></div>',
+        unsafe_allow_html=True,
+    )
+    if info and info.get("demo_data"):
+        with st.container(key="suggestions"):
+            c1, c2 = st.columns(2)
+            for i, q in enumerate(DEMO_SUGGESTIONS):
+                (c1 if i % 2 == 0 else c2).button(
+                    q, key=f"sug_{i}", use_container_width=True, on_click=ask, args=(q,),
+                )
+
+for i, entry in enumerate(history):
+    with st.chat_message("user", avatar=":material/person:"):
+        st.markdown(entry["question"])
+    with st.chat_message("assistant", avatar=":material/database:"):
+        render_answer(entry, i)
+
+typed = st.chat_input("Ask a question about your data…", disabled=info is None, max_chars=500)
+question = typed or pending
+
+if question:
+    st.session_state.pending = None
+    with st.chat_message("user", avatar=":material/person:"):
+        st.markdown(question)
+    with st.chat_message("assistant", avatar=":material/database:"):
+        entry = run_question(question)
+        render_answer(entry, len(history))
+    history.append(entry)

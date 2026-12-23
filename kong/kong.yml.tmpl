@@ -1,0 +1,62 @@
+# Kong declarative config (DB-less). Rendered to /tmp/kong.yml at container
+# start by render-and-start.sh, which fills in the ${...} values from env.
+_format_version: "3.0"
+_transform: true
+
+services:
+  - name: sql-agent-api
+    url: http://api:8000
+    connect_timeout: 5000
+    write_timeout: 60000
+    read_timeout: 330000              # longer than AGENT_TIMEOUT, so Kong never cuts off a running agent
+    routes:
+      # Probes: public, loosely limited by IP
+      - name: probes
+        paths: [/api/health, /api/ready]
+        methods: [GET]
+        strip_path: false
+        plugins:
+          - name: rate-limiting
+            config: { minute: 120, policy: local, limit_by: ip }
+
+      # Agent runs: the expensive endpoints (several LLM calls each)
+      - name: query
+        paths: [/api/query]           # also matches /api/query/stream
+        methods: [POST, OPTIONS]
+        strip_path: false
+        response_buffering: false     # pass SSE events through as they happen
+        plugins:
+          - name: key-auth
+            config: { key_names: [X-API-Key], hide_credentials: true, run_on_preflight: false }
+          - name: rate-limiting
+            config: { minute: ${RATE_LIMIT_QUERY_PER_MINUTE}, hour: ${RATE_LIMIT_QUERY_PER_HOUR}, policy: local, limit_by: consumer }
+          - name: request-size-limiting
+            config: { allowed_payload_size: 16, size_unit: kilobytes }
+
+      # Everything else under /api (schema, info)
+      - name: api
+        paths: [/api]
+        strip_path: false
+        plugins:
+          - name: key-auth
+            config: { key_names: [X-API-Key], hide_credentials: true, run_on_preflight: false }
+          - name: rate-limiting
+            config: { minute: ${RATE_LIMIT_API_PER_MINUTE}, policy: local, limit_by: consumer }
+
+consumers:
+  # The Streamlit UI calls the API server-side, so all UI users share this key
+  - username: streamlit-ui
+    keyauth_credentials:
+      - key: "${KONG_UI_API_KEY}"
+  # Programmatic clients — add one consumer per client/team to limit them separately
+  - username: api-client
+    keyauth_credentials:
+      - key: "${KONG_CLIENT_API_KEY}"
+
+plugins:
+  # The UI serves many people from one key, so it gets a bigger query budget.
+  # Consumer+route plugins take precedence over the route-level limit above.
+  - name: rate-limiting
+    route: query
+    consumer: streamlit-ui
+    config: { minute: ${RATE_LIMIT_UI_QUERY_PER_MINUTE}, policy: local, limit_by: consumer }

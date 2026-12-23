@@ -1,0 +1,564 @@
+[
+  {
+    "question": "Get all customers from New York.",
+    "sql": "SELECT name FROM customers WHERE city = 'New York'",
+    "difficulty": "easy",
+    "tags": [
+      "filter"
+    ]
+  },
+  {
+    "question": "Count the total number of customers.",
+    "sql": "SELECT COUNT(*) FROM customers",
+    "difficulty": "easy",
+    "tags": [
+      "aggregation"
+    ]
+  },
+  {
+    "question": "Count the number of customers in each city.",
+    "sql": "SELECT city, COUNT(*) FROM customers GROUP BY city",
+    "difficulty": "easy",
+    "tags": [
+      "aggregation"
+    ]
+  },
+  {
+    "question": "Retrieve the top 3 most expensive products.",
+    "sql": "SELECT name FROM products ORDER BY price DESC LIMIT 3",
+    "ordered": true,
+    "difficulty": "easy",
+    "tags": [
+      "ordering"
+    ]
+  },
+  {
+    "question": "Find customers who have not placed any orders.",
+    "sql": "SELECT name FROM customers c WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id)",
+    "difficulty": "medium",
+    "tags": [
+      "anti-join"
+    ]
+  },
+  {
+    "question": "Find products that have never been ordered.",
+    "sql": "SELECT name FROM products p WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.product_id = p.id)",
+    "difficulty": "medium",
+    "tags": [
+      "anti-join"
+    ]
+  },
+  {
+    "question": "Count orders grouped by status.",
+    "sql": "SELECT status, COUNT(*) FROM orders GROUP BY status",
+    "difficulty": "easy",
+    "tags": [
+      "aggregation"
+    ]
+  },
+  {
+    "question": "Calculate total revenue for each product category.",
+    "sql": "SELECT p.category, ROUND(SUM(p.price * o.quantity), 2) FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY p.category",
+    "difficulty": "medium",
+    "tags": [
+      "aggregation",
+      "business-rule"
+    ]
+  },
+  {
+    "question": "Find the top 3 customers by total spending.",
+    "sql": "SELECT c.name FROM orders o JOIN customers c ON c.id = o.customer_id JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY c.id, c.name ORDER BY SUM(p.price * o.quantity) DESC LIMIT 3",
+    "ordered": true,
+    "difficulty": "medium",
+    "tags": [
+      "ordering",
+      "business-rule"
+    ]
+  },
+  {
+    "question": "Find customers who placed more than 2 orders.",
+    "sql": "SELECT c.name FROM orders o JOIN customers c ON c.id = o.customer_id GROUP BY c.id, c.name HAVING COUNT(*) > 2",
+    "difficulty": "medium",
+    "tags": [
+      "having",
+      "business-rule"
+    ]
+  },
+  {
+    "question": "Find the second highest spending customer.",
+    "sql": "SELECT c.name FROM orders o JOIN customers c ON c.id = o.customer_id JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY c.id, c.name ORDER BY SUM(p.price * o.quantity) DESC LIMIT 1 OFFSET 1",
+    "difficulty": "hard",
+    "tags": [
+      "ranking",
+      "business-rule"
+    ]
+  },
+  {
+    "question": "Find which city generates the highest revenue.",
+    "sql": "SELECT c.city FROM orders o JOIN customers c ON c.id = o.customer_id JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY c.city ORDER BY SUM(p.price * o.quantity) DESC LIMIT 1",
+    "difficulty": "hard",
+    "tags": [
+      "ranking",
+      "business-rule"
+    ]
+  },
+  {
+    "question": "Find the most popular product (highest quantity sold).",
+    "sql": "SELECT p.name FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY p.id, p.name ORDER BY SUM(o.quantity) DESC LIMIT 1",
+    "difficulty": "hard",
+    "tags": [
+      "ranking",
+      "business-rule"
+    ]
+  },
+  {
+    "question": "Calculate revenue split by order status.",
+    "sql": "SELECT o.status, ROUND(SUM(p.price * o.quantity), 2) FROM orders o JOIN products p ON p.id = o.product_id GROUP BY o.status",
+    "difficulty": "medium",
+    "tags": [
+      "aggregation",
+      "business-rule"
+    ]
+  },
+  {
+    "question": "Find customers who placed at least one order for Electronics.",
+    "sql": "SELECT DISTINCT c.name FROM orders o JOIN customers c ON c.id = o.customer_id JOIN products p ON p.id = o.product_id WHERE p.category = 'Electronics'",
+    "difficulty": "medium",
+    "tags": [
+      "join",
+      "distinct"
+    ]
+  },
+  {
+    "question": "Find products whose price is higher than the average product price.",
+    "sql": "SELECT name FROM products WHERE price > (SELECT AVG(price) FROM products)",
+    "difficulty": "medium",
+    "tags": [
+      "subquery"
+    ]
+  },
+  {
+    "question": "What is the total revenue?",
+    "sql": "SELECT ROUND(SUM(p.price * o.quantity), 2) FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed'",
+    "difficulty": "easy",
+    "tags": [
+      "business-rule",
+      "aggregation"
+    ],
+    "mistakes": [
+      "SELECT ROUND(SUM(p.price * o.quantity), 2) FROM orders o JOIN products p ON p.id = o.product_id"
+    ]
+  },
+  {
+    "question": "How many orders have no order date?",
+    "sql": "SELECT COUNT(*) FROM orders WHERE order_date IS NULL",
+    "difficulty": "easy",
+    "tags": [
+      "null-handling"
+    ]
+  },
+  {
+    "question": "List the products priced between $50 and $500, inclusive.",
+    "sql": "SELECT name FROM products WHERE price BETWEEN 50 AND 500",
+    "difficulty": "easy",
+    "tags": [
+      "filter"
+    ]
+  },
+  {
+    "question": "What is the average quantity per order for each order status?",
+    "sql": "SELECT status, ROUND(AVG(quantity), 2) FROM orders GROUP BY status",
+    "difficulty": "easy",
+    "tags": [
+      "aggregation"
+    ]
+  },
+  {
+    "question": "Which cities have more than one customer?",
+    "sql": "SELECT city FROM customers GROUP BY city HAVING COUNT(*) > 1",
+    "difficulty": "easy",
+    "tags": [
+      "aggregation",
+      "having"
+    ]
+  },
+  {
+    "question": "How many orders has each customer placed? Include customers with no orders as 0.",
+    "sql": "SELECT c.name, COUNT(o.id) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id GROUP BY c.id, c.name",
+    "difficulty": "medium",
+    "tags": [
+      "left-join",
+      "business-rule"
+    ],
+    "mistakes": [
+      "SELECT c.name, COUNT(*) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id GROUP BY c.id, c.name",
+      "SELECT c.name, COUNT(*) FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.id, c.name"
+    ]
+  },
+  {
+    "question": "Count the orders in each month, ignoring orders without a date. Show the month as YYYY-MM.",
+    "sql": "SELECT SUBSTR(CAST(order_date AS TEXT), 1, 7) AS month, COUNT(*) FROM orders WHERE order_date IS NOT NULL GROUP BY SUBSTR(CAST(order_date AS TEXT), 1, 7)",
+    "difficulty": "medium",
+    "tags": [
+      "date",
+      "null-handling"
+    ],
+    "mistakes": [
+      "SELECT SUBSTR(order_date, 1, 7) AS month, COUNT(*) FROM orders GROUP BY SUBSTR(order_date, 1, 7)"
+    ]
+  },
+  {
+    "question": "Which products have pending orders, and what is the total pending quantity of each?",
+    "sql": "SELECT p.name, SUM(o.quantity) FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'pending' GROUP BY p.id, p.name",
+    "difficulty": "medium",
+    "tags": [
+      "filter",
+      "aggregation"
+    ]
+  },
+  {
+    "question": "Which customers have placed an order with a missing order date?",
+    "sql": "SELECT DISTINCT c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.order_date IS NULL",
+    "difficulty": "medium",
+    "tags": [
+      "null-handling",
+      "join"
+    ]
+  },
+  {
+    "question": "List the top 5 products by stock value (price times units in stock), highest first.",
+    "sql": "SELECT name FROM products ORDER BY price * stock DESC LIMIT 5",
+    "ordered": true,
+    "difficulty": "medium",
+    "tags": [
+      "ordering",
+      "arithmetic"
+    ],
+    "mistakes": [
+      "SELECT name FROM products ORDER BY price DESC LIMIT 5"
+    ]
+  },
+  {
+    "question": "Which low-stock products (fewer than 50 units in stock) have had completed sales?",
+    "sql": "SELECT p.name FROM products p WHERE p.stock < 50 AND EXISTS (SELECT 1 FROM orders o WHERE o.product_id = p.id AND o.status = 'completed')",
+    "difficulty": "medium",
+    "tags": [
+      "subquery",
+      "business-rule"
+    ],
+    "mistakes": [
+      "SELECT name FROM products WHERE stock < 50"
+    ]
+  },
+  {
+    "question": "What is the largest single completed order value for each customer?",
+    "sql": "SELECT c.name, ROUND(MAX(p.price * o.quantity), 2) FROM orders o JOIN customers c ON c.id = o.customer_id JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY c.id, c.name",
+    "difficulty": "medium",
+    "tags": [
+      "aggregation",
+      "business-rule"
+    ],
+    "mistakes": [
+      "SELECT c.name, ROUND(MAX(p.price * o.quantity), 2) FROM orders o JOIN customers c ON c.id = o.customer_id JOIN products p ON p.id = o.product_id GROUP BY c.id, c.name"
+    ]
+  },
+  {
+    "question": "How many distinct customers have completed orders in each product category?",
+    "sql": "SELECT p.category, COUNT(DISTINCT o.customer_id) FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY p.category",
+    "difficulty": "medium",
+    "tags": [
+      "aggregation",
+      "distinct"
+    ],
+    "mistakes": [
+      "SELECT p.category, COUNT(*) FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY p.category"
+    ]
+  },
+  {
+    "question": "How many products are in each category, and what is their average price?",
+    "sql": "SELECT category, COUNT(*), ROUND(AVG(price), 2) FROM products GROUP BY category",
+    "difficulty": "medium",
+    "tags": [
+      "aggregation"
+    ]
+  },
+  {
+    "question": "Find customers who placed more than one order on the same day. Show the customer name and the date.",
+    "sql": "SELECT c.name, o.order_date FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.order_date IS NOT NULL GROUP BY c.id, c.name, o.order_date HAVING COUNT(*) > 1",
+    "difficulty": "medium",
+    "tags": [
+      "aggregation",
+      "having"
+    ],
+    "mistakes": [
+      "SELECT o.order_date FROM orders o WHERE o.order_date IS NOT NULL GROUP BY o.order_date HAVING COUNT(*) > 1"
+    ]
+  },
+  {
+    "question": "How much revenue was lost to cancelled orders in each category? Use price times quantity of the cancelled orders.",
+    "sql": "SELECT p.category, ROUND(SUM(p.price * o.quantity), 2) FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'cancelled' GROUP BY p.category",
+    "difficulty": "medium",
+    "tags": [
+      "business-rule",
+      "aggregation"
+    ],
+    "mistakes": [
+      "SELECT p.category, ROUND(SUM(p.price * o.quantity), 2) FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY p.category"
+    ]
+  },
+  {
+    "question": "For each product category, which product generated the most revenue?",
+    "sql": "WITH product_revenue AS (SELECT p.category, p.name, SUM(p.price * o.quantity) AS revenue FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY p.id, p.category, p.name), ranked AS (SELECT category, name, RANK() OVER (PARTITION BY category ORDER BY revenue DESC) AS rnk FROM product_revenue) SELECT category, name FROM ranked WHERE rnk = 1",
+    "difficulty": "hard",
+    "tags": [
+      "window",
+      "ranking",
+      "business-rule"
+    ],
+    "mistakes": [
+      "WITH product_revenue AS (SELECT p.category, p.name, SUM(p.price * o.quantity) AS revenue FROM orders o JOIN products p ON p.id = o.product_id GROUP BY p.id, p.category, p.name), ranked AS (SELECT category, name, RANK() OVER (PARTITION BY category ORDER BY revenue DESC) AS rnk FROM product_revenue) SELECT category, name FROM ranked WHERE rnk = 1",
+      "WITH q AS (SELECT p.category, p.name, SUM(o.quantity) AS qty FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY p.id, p.category, p.name), ranked AS (SELECT category, name, RANK() OVER (PARTITION BY category ORDER BY qty DESC) AS rnk FROM q) SELECT category, name FROM ranked WHERE rnk = 1"
+    ]
+  },
+  {
+    "question": "Which customers placed orders in both February 2024 and March 2024?",
+    "sql": "SELECT c.name FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.order_date >= '2024-02-01' AND o.order_date < '2024-03-01') AND EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.order_date >= '2024-03-01' AND o.order_date < '2024-04-01')",
+    "difficulty": "hard",
+    "tags": [
+      "date",
+      "set-ops",
+      "business-rule"
+    ],
+    "mistakes": [
+      "SELECT c.name FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.status = 'completed' AND o.order_date >= '2024-02-01' AND o.order_date < '2024-03-01') AND EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.status = 'completed' AND o.order_date >= '2024-03-01' AND o.order_date < '2024-04-01')"
+    ]
+  },
+  {
+    "question": "Which customers ordered in March 2024 but not in April 2024?",
+    "sql": "SELECT c.name FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.order_date >= '2024-03-01' AND o.order_date < '2024-04-01') AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.order_date >= '2024-04-01' AND o.order_date < '2024-05-01')",
+    "difficulty": "hard",
+    "tags": [
+      "date",
+      "set-ops",
+      "business-rule"
+    ],
+    "mistakes": [
+      "SELECT c.name FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.status = 'completed' AND o.order_date >= '2024-03-01' AND o.order_date < '2024-04-01') AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.status = 'completed' AND o.order_date >= '2024-04-01' AND o.order_date < '2024-05-01')"
+    ]
+  },
+  {
+    "question": "Which customers placed their first order in March 2024? Ignore orders without a date.",
+    "sql": "SELECT c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.order_date IS NOT NULL GROUP BY c.id, c.name HAVING MIN(o.order_date) >= '2024-03-01' AND MIN(o.order_date) < '2024-04-01'",
+    "difficulty": "hard",
+    "tags": [
+      "date",
+      "aggregation",
+      "having"
+    ],
+    "mistakes": [
+      "SELECT DISTINCT c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.order_date >= '2024-03-01' AND o.order_date < '2024-04-01'"
+    ]
+  },
+  {
+    "question": "Which customers are tied for the most orders placed?",
+    "sql": "WITH counts AS (SELECT customer_id, COUNT(*) AS n FROM orders GROUP BY customer_id) SELECT c.name FROM counts JOIN customers c ON c.id = counts.customer_id WHERE counts.n = (SELECT MAX(n) FROM counts)",
+    "difficulty": "hard",
+    "tags": [
+      "ties",
+      "subquery",
+      "business-rule"
+    ],
+    "mistakes": [
+      "SELECT c.name FROM orders o JOIN customers c ON c.id = o.customer_id GROUP BY c.id, c.name ORDER BY COUNT(*) DESC LIMIT 1",
+      "WITH counts AS (SELECT customer_id, COUNT(*) AS n FROM orders WHERE status = 'completed' GROUP BY customer_id) SELECT c.name FROM counts JOIN customers c ON c.id = counts.customer_id WHERE counts.n = (SELECT MAX(n) FROM counts)"
+    ]
+  },
+  {
+    "question": "Which customers have placed at least one order and had every one of their orders completed?",
+    "sql": "SELECT c.name FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.id, c.name HAVING SUM(CASE WHEN o.status <> 'completed' THEN 1 ELSE 0 END) = 0",
+    "difficulty": "hard",
+    "tags": [
+      "conditional-aggregation",
+      "having"
+    ],
+    "mistakes": [
+      "SELECT c.name FROM customers c WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.status <> 'completed')",
+      "SELECT DISTINCT c.name FROM customers c JOIN orders o ON o.customer_id = c.id WHERE o.status = 'completed'"
+    ]
+  },
+  {
+    "question": "What percentage of each customer's orders were cancelled? Include every customer who placed an order (0 if none were cancelled) and give a percentage from 0 to 100.",
+    "sql": "SELECT c.name, ROUND(100.0 * SUM(CASE WHEN o.status = 'cancelled' THEN 1 ELSE 0 END) / COUNT(*), 2) FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.id, c.name",
+    "difficulty": "hard",
+    "tags": [
+      "conditional-aggregation",
+      "percentage"
+    ],
+    "mistakes": [
+      "SELECT c.name, ROUND(100 * SUM(CASE WHEN o.status = 'cancelled' THEN 1 ELSE 0 END) / COUNT(*), 2) FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.id, c.name",
+      "SELECT c.name, ROUND(100.0 * COUNT(*) / (SELECT COUNT(*) FROM orders o2 WHERE o2.customer_id = c.id), 2) FROM customers c JOIN orders o ON o.customer_id = c.id WHERE o.status = 'cancelled' GROUP BY c.id, c.name"
+    ]
+  },
+  {
+    "question": "Rank customers by total revenue using dense ranking, where 1 is the highest.",
+    "sql": "SELECT c.name, DENSE_RANK() OVER (ORDER BY SUM(p.price * o.quantity) DESC) AS revenue_rank FROM orders o JOIN customers c ON c.id = o.customer_id JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY c.id, c.name",
+    "difficulty": "hard",
+    "tags": [
+      "window",
+      "ranking",
+      "business-rule"
+    ],
+    "mistakes": [
+      "SELECT c.name, DENSE_RANK() OVER (ORDER BY SUM(p.price * o.quantity) DESC) AS revenue_rank FROM orders o JOIN customers c ON c.id = o.customer_id JOIN products p ON p.id = o.product_id GROUP BY c.id, c.name"
+    ]
+  },
+  {
+    "question": "What percentage of total revenue does each product category contribute? Give a percentage from 0 to 100, rounded to 2 decimals.",
+    "sql": "SELECT p.category, ROUND(100.0 * SUM(p.price * o.quantity) / (SELECT SUM(p2.price * o2.quantity) FROM orders o2 JOIN products p2 ON p2.id = o2.product_id WHERE o2.status = 'completed'), 2) FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY p.category",
+    "difficulty": "hard",
+    "tags": [
+      "percentage",
+      "subquery",
+      "business-rule"
+    ],
+    "mistakes": [
+      "SELECT p.category, ROUND(100.0 * SUM(p.price * o.quantity) / (SELECT SUM(p2.price * o2.quantity) FROM orders o2 JOIN products p2 ON p2.id = o2.product_id), 2) FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY p.category"
+    ]
+  },
+  {
+    "question": "Which customers have a total spend above the average total spend per customer? Only count customers with completed orders.",
+    "sql": "WITH spend AS (SELECT o.customer_id, SUM(p.price * o.quantity) AS total FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY o.customer_id) SELECT c.name FROM spend JOIN customers c ON c.id = spend.customer_id WHERE spend.total > (SELECT AVG(total) FROM spend)",
+    "difficulty": "hard",
+    "tags": [
+      "subquery",
+      "cte",
+      "business-rule"
+    ],
+    "mistakes": [
+      "WITH spend AS (SELECT o.customer_id, SUM(p.price * o.quantity) AS total FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY o.customer_id) SELECT c.name FROM spend JOIN customers c ON c.id = spend.customer_id WHERE spend.total > (SELECT AVG(p.price * o.quantity) FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed')"
+    ]
+  },
+  {
+    "question": "List the ids of orders whose quantity is above the average quantity ordered for that same product. Consider orders of any status.",
+    "sql": "SELECT o.id FROM orders o WHERE o.quantity > (SELECT AVG(o2.quantity) FROM orders o2 WHERE o2.product_id = o.product_id)",
+    "difficulty": "hard",
+    "tags": [
+      "correlated-subquery"
+    ],
+    "mistakes": [
+      "SELECT o.id FROM orders o WHERE o.quantity > (SELECT AVG(quantity) FROM orders)"
+    ]
+  },
+  {
+    "question": "Which pairs of customers live in the same city? List each pair once, with the alphabetically first name first.",
+    "sql": "SELECT a.name, b.name FROM customers a JOIN customers b ON a.city = b.city AND a.name < b.name",
+    "difficulty": "hard",
+    "tags": [
+      "self-join"
+    ],
+    "mistakes": [
+      "SELECT a.name, b.name FROM customers a JOIN customers b ON a.city = b.city AND a.name <> b.name"
+    ]
+  },
+  {
+    "question": "What is the second most expensive product in each category?",
+    "sql": "SELECT category, name FROM (SELECT category, name, DENSE_RANK() OVER (PARTITION BY category ORDER BY price DESC) AS rnk FROM products) ranked WHERE rnk = 2",
+    "difficulty": "hard",
+    "tags": [
+      "window",
+      "ranking"
+    ],
+    "mistakes": [
+      "SELECT category, name FROM products ORDER BY price DESC LIMIT 1 OFFSET 1"
+    ]
+  },
+  {
+    "question": "Which products have never been ordered by a customer from New York?",
+    "sql": "SELECT p.name FROM products p WHERE NOT EXISTS (SELECT 1 FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.product_id = p.id AND c.city = 'New York')",
+    "difficulty": "hard",
+    "tags": [
+      "anti-join",
+      "business-rule"
+    ],
+    "mistakes": [
+      "SELECT p.name FROM products p WHERE NOT EXISTS (SELECT 1 FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.product_id = p.id AND c.city = 'New York' AND o.status = 'completed')",
+      "SELECT DISTINCT p.name FROM products p JOIN orders o ON o.product_id = p.id JOIN customers c ON c.id = o.customer_id WHERE c.city <> 'New York'"
+    ]
+  },
+  {
+    "question": "Show the total revenue for every city, including cities with no revenue as 0.",
+    "sql": "SELECT c.city, ROUND(COALESCE(SUM(CASE WHEN o.status = 'completed' THEN p.price * o.quantity END), 0), 2) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id LEFT JOIN products p ON p.id = o.product_id GROUP BY c.city",
+    "difficulty": "extra",
+    "tags": [
+      "left-join",
+      "business-rule",
+      "null-handling"
+    ],
+    "mistakes": [
+      "SELECT c.city, ROUND(COALESCE(SUM(p.price * o.quantity), 0), 2) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id LEFT JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY c.city"
+    ]
+  },
+  {
+    "question": "For each date with completed orders, show the date and the cumulative revenue up to and including that date. Ignore orders without a date.",
+    "sql": "WITH daily AS (SELECT o.order_date, SUM(p.price * o.quantity) AS revenue FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' AND o.order_date IS NOT NULL GROUP BY o.order_date) SELECT order_date, ROUND(SUM(revenue) OVER (ORDER BY order_date), 2) FROM daily",
+    "difficulty": "extra",
+    "tags": [
+      "window",
+      "date",
+      "cte"
+    ],
+    "mistakes": [
+      "SELECT o.order_date, ROUND(SUM(p.price * o.quantity) OVER (ORDER BY o.order_date), 2) FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' AND o.order_date IS NOT NULL",
+      "SELECT o.order_date, ROUND(SUM(p.price * o.quantity) OVER (ORDER BY o.order_date, o.id ROWS UNBOUNDED PRECEDING), 2) FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' AND o.order_date IS NOT NULL"
+    ]
+  },
+  {
+    "question": "For each month (YYYY-MM), show the revenue and the change in revenue from the previous month (this month minus the previous month). Leave the change empty for the first month.",
+    "sql": "WITH monthly AS (SELECT SUBSTR(CAST(o.order_date AS TEXT), 1, 7) AS month, SUM(p.price * o.quantity) AS revenue FROM orders o JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' AND o.order_date IS NOT NULL GROUP BY SUBSTR(CAST(o.order_date AS TEXT), 1, 7)) SELECT month, ROUND(revenue, 2), ROUND(revenue - LAG(revenue) OVER (ORDER BY month), 2) FROM monthly",
+    "difficulty": "extra",
+    "tags": [
+      "window",
+      "date",
+      "cte"
+    ],
+    "mistakes": [
+      "WITH monthly AS (SELECT SUBSTR(o.order_date, 1, 7) AS month, SUM(p.price * o.quantity) AS revenue FROM orders o JOIN products p ON p.id = o.product_id GROUP BY SUBSTR(o.order_date, 1, 7)) SELECT month, ROUND(revenue, 2), ROUND(revenue - LAG(revenue) OVER (ORDER BY month), 2) FROM monthly"
+    ]
+  },
+  {
+    "question": "For every customer, how many different products have they bought in completed orders? Show 0 for customers with none.",
+    "sql": "SELECT c.name, COUNT(DISTINCT o.product_id) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id AND o.status = 'completed' GROUP BY c.id, c.name",
+    "difficulty": "extra",
+    "tags": [
+      "left-join",
+      "distinct",
+      "business-rule"
+    ],
+    "mistakes": [
+      "SELECT c.name, COUNT(DISTINCT o.product_id) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id WHERE o.status = 'completed' GROUP BY c.id, c.name",
+      "SELECT c.name, COUNT(o.product_id) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id AND o.status = 'completed' GROUP BY c.id, c.name"
+    ]
+  },
+  {
+    "question": "Which customers spent more on Furniture than on Electronics?",
+    "sql": "SELECT c.name FROM orders o JOIN customers c ON c.id = o.customer_id JOIN products p ON p.id = o.product_id WHERE o.status = 'completed' GROUP BY c.id, c.name HAVING SUM(CASE WHEN p.category = 'Furniture' THEN p.price * o.quantity ELSE 0 END) > SUM(CASE WHEN p.category = 'Electronics' THEN p.price * o.quantity ELSE 0 END)",
+    "difficulty": "extra",
+    "tags": [
+      "conditional-aggregation",
+      "business-rule"
+    ],
+    "mistakes": [
+      "SELECT c.name FROM orders o JOIN customers c ON c.id = o.customer_id JOIN products p ON p.id = o.product_id GROUP BY c.id, c.name HAVING SUM(CASE WHEN p.category = 'Furniture' THEN p.price * o.quantity ELSE 0 END) > SUM(CASE WHEN p.category = 'Electronics' THEN p.price * o.quantity ELSE 0 END)"
+    ]
+  },
+  {
+    "question": "Which customers placed orders in January 2024 but none in March 2024?",
+    "sql": "SELECT c.name FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.order_date >= '2024-01-01' AND o.order_date < '2024-02-01') AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.order_date >= '2024-03-01' AND o.order_date < '2024-04-01')",
+    "difficulty": "extra",
+    "tags": [
+      "set-ops",
+      "date",
+      "empty-result"
+    ]
+  }
+]

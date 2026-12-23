@@ -1,0 +1,38 @@
+[
+  {
+    "question": "Which customers live in Chicago?",
+    "sql": "SELECT name, email FROM customers WHERE city = 'Chicago'"
+  },
+  {
+    "question": "Total revenue per customer",
+    "sql": "SELECT c.name, ROUND(SUM(p.price * o.quantity), 2) AS total_revenue\nFROM orders o\nJOIN customers c ON c.id = o.customer_id\nJOIN products p ON p.id = o.product_id\nWHERE o.status = 'completed'\nGROUP BY c.id, c.name\nORDER BY total_revenue DESC"
+  },
+  {
+    "question": "How many orders were placed in January 2024?",
+    "sql": "SELECT COUNT(*) AS order_count\nFROM orders\nWHERE order_date >= '2024-01-01' AND order_date < '2024-02-01'"
+  },
+  {
+    "question": "Customers with no completed orders",
+    "sql": "SELECT c.name\nFROM customers c\nWHERE NOT EXISTS (\n  SELECT 1 FROM orders o\n  WHERE o.customer_id = c.id AND o.status = 'completed'\n)"
+  },
+  {
+    "question": "Top 2 products by quantity sold in each category",
+    "sql": "WITH sold AS (\n  SELECT p.category, p.name, SUM(o.quantity) AS quantity_sold\n  FROM orders o JOIN products p ON p.id = o.product_id\n  WHERE o.status = 'completed'\n  GROUP BY p.id, p.category, p.name\n), ranked AS (\n  SELECT category, name, quantity_sold,\n         RANK() OVER (PARTITION BY category ORDER BY quantity_sold DESC) AS rnk\n  FROM sold\n)\nSELECT category, name, quantity_sold FROM ranked WHERE rnk <= 2 ORDER BY category, rnk"
+  },
+  {
+    "question": "Customers who bought from both Electronics and Furniture",
+    "sql": "SELECT c.name\nFROM orders o\nJOIN customers c ON c.id = o.customer_id\nJOIN products p ON p.id = o.product_id\nWHERE o.status = 'completed' AND p.category IN ('Electronics', 'Furniture')\nGROUP BY c.id, c.name\nHAVING COUNT(DISTINCT p.category) = 2"
+  },
+  {
+    "question": "What percentage of orders were cancelled?",
+    "sql": "SELECT ROUND(100.0 * SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) / COUNT(*), 2) AS cancelled_pct\nFROM orders"
+  },
+  {
+    "question": "Customers who joined in 2022",
+    "sql": "SELECT name, joined_date FROM customers\nWHERE joined_date >= '2022-01-01' AND joined_date < '2023-01-01'\nORDER BY joined_date"
+  },
+  {
+    "question": "Average order value of completed orders by category",
+    "sql": "SELECT p.category, ROUND(AVG(p.price * o.quantity), 2) AS avg_order_value\nFROM orders o JOIN products p ON p.id = o.product_id\nWHERE o.status = 'completed'\nGROUP BY p.category\nORDER BY avg_order_value DESC"
+  }
+]
